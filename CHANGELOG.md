@@ -13,6 +13,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   measure anything: LLM outage, unparseable judge reply, no reference answer, in-scope query for
   abstention. Such cases are now `na` or `error`; they are left out of the mean/CI and counted in
   the report. **Expect lower or `n/a` scores for affected runs.**
+- `ragi-toolkit[mcp]` now requires `mcp>=1.0,<2`. mcp 2.x removed `mcp.server.fastmcp`, so a fresh
+  install could not start `ragi serve` (#9). An incompatible SDK is now reported as such instead of
+  as missing.
 
 ### Changed
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.
@@ -24,6 +27,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A failed correctness judge is an error; the token-overlap fallback is used only with no judge.
 - Retrieval metrics are `na` for out-of-scope queries without gold needles (recall counted them as
   `1.0`) and `error` for in-scope ones. `CitationScorer` is `na` when the answer cites nothing.
+
+### Internal
+- CI has an `extras` job that installs the optional extras and runs a real MCP client against the
+  server. The release workflow runs the test suite before it builds and publishes.
 
 ## [1.0.1] - 2026-07-27
 

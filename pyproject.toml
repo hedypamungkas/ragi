@@ -48,7 +48,7 @@ dev = [
 # v0.2+ (declared now, exercised in later slices)
 rerank-local = ["sentence-transformers>=2.7"]
 vector-faiss = ["faiss-cpu>=1.7"]
-mcp = ["mcp>=1.0"]
+mcp = ["mcp>=1.0,<2"]  # 2.x removed mcp.server.fastmcp, which export/mcp.py uses
 adapters-langchain = ["langchain-core>=0.2"]
 adapters-llamaindex = ["llama-index>=0.10"]
 # v0.5

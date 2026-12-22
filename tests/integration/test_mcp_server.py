@@ -8,6 +8,7 @@ Skipped when the ``[mcp]`` extra is absent.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -30,12 +31,27 @@ _SERVER_SCRIPT = (
 )
 
 
-async def test_mcp_stdio_search_round_trip(tmp_path):
-    (tmp_path / "a.txt").write_text("the mitochondrion is the powerhouse of the cell")
-    (tmp_path / "b.txt").write_text("photosynthesis converts sunlight into chemical energy in plants")
+# Same pipeline through the shipped entry point: ``ragi serve <config>``.
+_CLI_SCRIPT = "import sys; from ragi.workbench.cli import main; sys.exit(main(['serve', sys.argv[1]]))"
+
+
+@pytest.mark.parametrize("entry", ["server_class", "cli_serve"])
+async def test_mcp_stdio_search_round_trip(tmp_path, entry):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "a.txt").write_text("the mitochondrion is the powerhouse of the cell")
+    (corpus / "b.txt").write_text("photosynthesis converts sunlight into chemical energy in plants")
+    if entry == "server_class":
+        args = ["-c", _SERVER_SCRIPT, str(corpus)]
+    else:
+        config = tmp_path / "config.yaml"
+        config.write_text(
+            f"enabled: true\nchunker: paragraph\nretriever: bm25\ndocuments:\n  - path: {json.dumps(str(corpus))}\n"
+        )
+        args = ["-c", _CLI_SCRIPT, str(config)]
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", _SERVER_SCRIPT, str(tmp_path)],
+        args=args,
         env={"PYTHONPATH": str(SRC), "PATH": os.environ.get("PATH", "")},
     )
     async with stdio_client(params) as (read, write):

@@ -95,9 +95,17 @@ class TestFormatResults:
 # server construction + search tool
 # --------------------------------------------------------------------------- #
 class TestServer:
-    def test_missing_mcp_sdk_raises(self):
-        # no fake mcp installed -> real import fails -> LLMInvalidRequestError
-        with pytest.raises(LLMInvalidRequestError, match="mcp SDK"):
+    def test_missing_mcp_sdk_raises(self, monkeypatch):
+        # None in sys.modules makes ``import mcp`` fail even when the extra is installed
+        monkeypatch.setitem(sys.modules, "mcp", None)
+        with pytest.raises(LLMInvalidRequestError, match="mcp SDK is required"):
+            RagWorkbenchMCPServer(_FakeRetriever())
+
+    def test_incompatible_mcp_sdk_is_not_reported_as_missing(self, monkeypatch):
+        # mcp 2.x: the package imports, but mcp.server.fastmcp is gone (issue #9)
+        _install_fake_mcp(monkeypatch)
+        monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", None)
+        with pytest.raises(LLMInvalidRequestError, match="incompatible.*mcp<2"):
             RagWorkbenchMCPServer(_FakeRetriever())
 
     async def test_search_tool_happy_path(self, monkeypatch):

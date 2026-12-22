@@ -69,3 +69,19 @@ jobs:
       # pkg as a collection failure right after a version bump -- a solved gotcha, copy verbatim).
       - run: pip-audit --strict -r <(pip freeze --exclude-editable)
         shell: bash
+
+  # The other jobs install only [dev], so importorskip tests never ran and a broken extra
+  # stayed green (issue #9). This job resolves the extras fresh, as a new user would.
+  extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev,mcp,parsers,indo-nlp,eval,rag-cloud,adapters-langchain]"
+      # Hard import, so the round-trip tests below cannot be skipped silently.
+      - run: python -c "from mcp.server.fastmcp import FastMCP"
+      - name: MCP server round-trip (real client, stdio)
+        run: pytest --no-cov -v tests/integration/test_mcp_server.py
+      - run: pytest
