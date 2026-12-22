@@ -39,6 +39,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   changes between the check and the connection can no longer reach internal services (#12). URLs
   other than `http`/`https` are rejected. Behind an `HTTP(S)_PROXY` the proxy resolves the name, so
   the proxy must block internal targets.
+- **Behaviour change:** the SSRF guard now rejects every address that is not globally routable,
+  including the shared range 100.64.0.0/10 that some VPNs and clouds use, plus known cloud metadata
+  addresses. To keep fetching from a trusted internal server, set the new `RAGI_SSRF_ALLOW`
+  environment variable (see `.github/SECURITY.md`). It also permits private ranges that were
+  always blocked before, but never link-local or metadata addresses.
 
 ### Changed
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.

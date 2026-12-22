@@ -24,7 +24,11 @@ Only the latest minor release line receives security fixes.
 ## Hardening notes (already in place)
 
 - **SSRF guard** on all remote document sources (`ingest/sources.py` `_check_url_ssrf`) —
-  blocks loopback/private/link-local IPs.
+  only globally routable addresses are allowed. To ingest from an internal server, set
+  `RAGI_SSRF_ALLOW` to a comma-separated list of exact hostnames, IPs or CIDRs, for example
+  `RAGI_SSRF_ALLOW=docs.corp.example,10.20.0.0/16`. Trust as little as possible: a listed hostname is
+  trusted for any internal address it resolves to. Link-local and cloud metadata addresses stay
+  blocked whatever the setting.
 - **Read-only MCP surface** — the MCP server exposes only a `search` tool (SAFE-by-construction,
   no write/mutate over MCP).
 - **3-layer size cap** on s3/http fetches (CWE-400 defense).

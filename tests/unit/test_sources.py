@@ -35,6 +35,10 @@ def _ssrf_monkey(monkeypatch, addrs):
 
 
 class TestSsrfGuard:
+    @pytest.fixture(autouse=True)
+    def no_opt_in(self, monkeypatch):
+        monkeypatch.delenv("RAGI_SSRF_ALLOW", raising=False)
+
     def test_public_ip_allowed(self, monkeypatch):
         _ssrf_monkey(monkeypatch, ["8.8.8.8"])
         sources._check_url_ssrf("https://example.com/doc")  # no raise
@@ -49,6 +53,75 @@ class TestSsrfGuard:
     def test_link_local_unspecified_ipv6_rejected(self, monkeypatch, ip):
         _ssrf_monkey(monkeypatch, [ip])
         with pytest.raises(ValueError):
+            sources._check_url_ssrf("https://host/doc")
+
+    @pytest.mark.parametrize(
+        "ip",
+        [
+            "100.64.0.1",  # shared address space (carrier NAT, some VPNs and clouds)
+            "192.0.0.192",
+            "168.63.129.16",  # Azure platform endpoint: a globally routable address
+            "::ffff:100.64.0.1",  # IPv4-mapped
+            "2002:6440:1::",  # 6to4 wrapping 100.64.0.1
+        ],
+    )
+    def test_non_global_and_metadata_addresses_rejected(self, monkeypatch, ip):
+        _ssrf_monkey(monkeypatch, [ip])
+        with pytest.raises(ValueError, match="unauthorized internal IP"):
+            sources._check_url_ssrf("https://host/doc")
+
+    def test_mapped_public_address_allowed(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["::ffff:8.8.8.8"])
+        assert sources._check_url_ssrf("https://host/doc") == ["::ffff:8.8.8.8"]
+
+    @pytest.mark.parametrize(
+        ("allow", "ip"),
+        [
+            ("100.64.0.0/10", "100.64.0.1"),
+            ("10.1.0.0/16, 100.64.0.0/10", "::ffff:100.64.0.1"),
+            ("10.1.2.3", "10.1.2.3"),
+            ("Docs.Corp.Example", "10.1.2.3"),
+            ("fd12:3456::/32", "fd12:3456::1"),
+        ],
+    )
+    def test_opt_in_allows_trusted_hosts_and_networks(self, monkeypatch, allow, ip):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", allow)
+        _ssrf_monkey(monkeypatch, [ip])
+        assert sources._check_url_ssrf("https://docs.corp.example/doc") == [ip]
+
+    @pytest.mark.parametrize("allow", ["10.1.0.0/16", "corp.example", "evil-docs.corp.example"])
+    def test_opt_in_is_exact(self, monkeypatch, allow):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", allow)
+        _ssrf_monkey(monkeypatch, ["10.2.0.1"])
+        with pytest.raises(ValueError, match="unauthorized internal IP"):
+            sources._check_url_ssrf("https://docs.corp.example/doc")
+
+    @pytest.mark.parametrize(
+        "ip",
+        [
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "2002:a9fe:a9fe::",  # 6to4 wrapping 169.254.169.254
+            "fe80::1",
+            "100.100.100.200",
+            "168.63.129.16",
+            "192.0.0.192",
+            "fd00:ec2::254",
+            "fd20:ce::254",
+            "0.0.0.0",
+            "224.0.0.1",
+        ],
+    )
+    def test_opt_in_never_allows_metadata_or_link_local(self, monkeypatch, ip):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", f"0.0.0.0/0,::/0,host,{ip}")
+        _ssrf_monkey(monkeypatch, [ip])
+        with pytest.raises(ValueError, match="unauthorized internal IP"):
+            sources._check_url_ssrf("https://host/doc")
+
+    def test_malformed_opt_in_fails_closed(self, monkeypatch):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", "10.0.0.0/99")
+        _ssrf_monkey(monkeypatch, ["10.0.0.1"])
+        with pytest.raises(ValueError, match="RAGI_SSRF_ALLOW"):
             sources._check_url_ssrf("https://host/doc")
 
     def test_missing_hostname_rejected(self):

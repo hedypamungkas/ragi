@@ -6,10 +6,9 @@ and the Firecrawl site-crawl source (httpx -- no extra).
 
 The SSRF guard and retry constants are inlined from ``koboi.tools.builtin.web`` (the
 upstream source imports them across that boundary). Inlining keeps the lib decoupled
-while preserving the exact posture: ``hostname`` is resolved and every returned IP is
-rejected when ``ipaddress`` flags it as loopback / private / link-local / unspecified /
-multicast / reserved (covers 127.0.0.0/8, 10/8, 172.16/12, 192.168/16, 169.254/16,
-``::1``, ``fc00::/7``, and ``::``).
+and extends it: ``hostname`` is resolved and every returned IP must be globally routable.
+``RAGI_SSRF_ALLOW`` lets an operator trust specific internal hosts or networks, but never
+link-local or cloud metadata addresses.
 
 CWE-400 / GHSA-qf8c-xp5r-p869 defense: bodies are read via a streaming request with a
 hard ``max_bytes`` bound -- an oversized document is rejected up front by the
@@ -59,16 +58,65 @@ _SECRET_KEYS = frozenset({"access_key_id", "secret_access_key", "headers", "toke
 # ---------------------------------------------------------------------------
 
 
+# Operator opt-in for trusted internal sources: comma-separated hostnames, IPs or CIDRs. An
+# environment variable, so whoever supplies the document list cannot grant it to themselves.
+_SSRF_ALLOW_ENV = "RAGI_SSRF_ALLOW"
+
+# Cloud metadata / platform endpoints outside link-local. Never reachable, even with the opt-in.
+_METADATA_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "100.100.100.200/32",  # Alibaba Cloud
+        "168.63.129.16/32",  # Azure platform endpoint (globally routable range)
+        "192.0.0.0/24",  # IETF protocol assignments; used for metadata by some clouds
+        "fd00:ec2::/32",  # AWS (IMDS and other instance-local services)
+        "fd20:ce::254/128",  # Google Cloud
+    )
+)
+
+
+def _ssrf_opt_in() -> tuple[set[str], list]:
+    """Parse ``RAGI_SSRF_ALLOW`` into (hostnames, networks). Raises ValueError if malformed."""
+    hosts: set[str] = set()
+    networks = []
+    for item in os.getenv(_SSRF_ALLOW_ENV, "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as exc:
+            if "/" in item:
+                raise ValueError(f"invalid network {item!r} in {_SSRF_ALLOW_ENV}") from exc
+            hosts.add(item.lower().rstrip("."))
+    return hosts, networks
+
+
+def _is_allowed_address(address: str, hostname: str) -> bool:
+    """True for globally routable addresses, and for internal ones the operator opted in."""
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:a.b.c.d connects to a.b.c.d
+    forms = [ip, getattr(ip, "sixtofour", None) or ip]  # 6to4: check the wrapped IPv4 as well
+    for form in forms:
+        if form.is_link_local or form.is_multicast or form.is_unspecified:
+            return False
+        if any(form in net for net in _METADATA_NETWORKS):
+            return False
+    if all(form.is_global and not form.is_reserved for form in forms):
+        return True
+    hosts, networks = _ssrf_opt_in()
+    return hostname.lower().rstrip(".") in hosts or any(ip in net for net in networks)
+
+
 def _check_url_ssrf(url: str) -> list[str]:
     """Parse URL, resolve hostname, verify it does not point to a private network.
 
     Returns the validated addresses. Connect to one of these, never to the hostname: a second
     lookup may answer differently (DNS rebinding). :class:`_PinnedTransport` does that.
 
-    Pure stdlib (~40 LOC). Resolves the hostname via ``socket.getaddrinfo`` and rejects
-    any returned IP whose ``ipaddress`` properties mark it as loopback, private,
-    link-local, unspecified (``::`` / ``0.0.0.0``), multicast, or reserved. That covers
-    127.0.0.0/8, 10/8, 172.16/12, 192.168/16, 169.254/16, ``::1``, and ULA ``fc00::/7``.
+    Rejects the URL if any resolved address is not globally routable (loopback, private, shared
+    100.64.0.0/10, link-local, reserved, ...), unless ``RAGI_SSRF_ALLOW`` lists its host or
+    network. Link-local and cloud metadata addresses are always rejected.
     """
     parsed = urlparse(url)
     hostname = parsed.hostname
@@ -83,15 +131,7 @@ def _check_url_ssrf(url: str) -> list[str]:
     if not addrs:
         raise ValueError(f"DNS resolution returned no addresses for '{hostname}'")
     for _, _, _, _, sa in addrs:
-        ip = ipaddress.ip_address(sa[0])
-        if (
-            ip.is_loopback
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_unspecified
-            or ip.is_multicast
-            or ip.is_reserved
-        ):
+        if not _is_allowed_address(str(sa[0]), hostname):
             raise ValueError("URL points to unauthorized internal IP address")
     return list(dict.fromkeys(str(sa[0]) for _, _, _, _, sa in addrs))
 
