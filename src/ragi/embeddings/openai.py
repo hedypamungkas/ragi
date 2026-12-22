@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from ragi._internal.http import BearerAuth, HttpTransport
+from ragi.embeddings._batch import iter_batches
 from ragi.errors import LLMError
 
 if TYPE_CHECKING:
@@ -37,44 +38,50 @@ class OpenAIEmbeddingClient:
         model: str = "text-embedding-3-small",
         base_url: str | None = None,
         timeout: float = 30.0,
+        dimensions: int | None = None,
     ) -> None:
         self._model = model
+        self._dimensions = dimensions
+        endpoint = (base_url or "https://api.openai.com/v1").rstrip("/")
+        #: Identifies the vector space for the shared embedding cache.
+        self.cache_key = f"openai|{endpoint}|{model}|{dimensions}"
         self._transport = HttpTransport(
-            base_url or "https://api.openai.com/v1",
+            endpoint,
             BearerAuth(api_key),
             timeout=timeout,
         )
 
+    def _body(self, texts: str | list[str]) -> dict:
+        body: dict = {"model": self._model, "input": texts}
+        if self._dimensions is not None:
+            body["dimensions"] = self._dimensions
+        return body
+
     async def embed(self, text: str) -> list[float] | None:
         """Embed a single text. Returns ``None`` on any failure (fail-soft)."""
         try:
-            data = await self._transport.post(
-                "/embeddings",
-                {"model": self._model, "input": text},
-            )
+            data = await self._transport.post("/embeddings", self._body(text))
         except LLMError as exc:
             _logger.warning("OpenAIEmbeddingClient: embed failed (%s); returning None", exc)
             return None
         return self._parse_at(data, 0)
 
     async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
-        """Embed a batch in one call. Fail-soft per item: a parse failure -> ``None`` for that slot.
+        """Embed texts in bounded requests. Fail-soft per item: a parse failure -> ``None`` slot.
 
-        On a transport-level failure the whole batch returns ``[None] * len(texts)``
-        (each caller leg degrades independently). OpenAI returns ``data`` as a list
+        On a transport-level failure the whole call returns ``[None] * len(texts)`` without
+        sending the remaining requests. OpenAI returns ``data`` as a list
         whose order follows the input list.
         """
-        if not texts:
-            return []
-        try:
-            data = await self._transport.post(
-                "/embeddings",
-                {"model": self._model, "input": texts},
-            )
-        except LLMError as exc:
-            _logger.warning("OpenAIEmbeddingClient: embed_batch failed (%s); returning all-None", exc)
-            return [None] * len(texts)
-        return [self._parse_at(data, i) for i in range(len(texts))]
+        out: list[list[float] | None] = []
+        for batch in iter_batches(texts):
+            try:
+                data = await self._transport.post("/embeddings", self._body(batch))
+            except LLMError as exc:
+                _logger.warning("OpenAIEmbeddingClient: embed_batch failed (%s); returning all-None", exc)
+                return [None] * len(texts)
+            out.extend(self._parse_at(data, i) for i in range(len(batch)))
+        return out
 
     @staticmethod
     def _parse_at(data: object, index: int = 0) -> list[float] | None:

@@ -30,6 +30,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `on_the_fly` augmentation no longer wraps its own output when it runs more than once in a turn.
   Repeated calls nested the context, searched with the augmented text and grew the cache without
   limit (#11).
+- **Embedding cache is keyed by model** (#10). Comparing two embedding models in one process, or
+  switching model with an on-disk cache, silently reused the first model's vectors. On-disk caches
+  written by 1.0.x are ignored, so the corpus is **re-embedded once** after upgrading.
+- **Corpus embedding is batched** (#15): up to 128 texts or 200,000 characters per request instead
+  of one request per chunk. `OpenAIEmbeddingClient.embed_batch` applies the same limits.
+- A query vector whose dimension differs from the corpus falls back to keyword retrieval with a
+  warning; it used to be truncated and scored.
 
 ### Security
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
@@ -55,6 +62,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A failed correctness judge is an error; the token-overlap fallback is used only with no judge.
 - Retrieval metrics are `na` for out-of-scope queries without gold needles (recall counted them as
   `1.0`) and `error` for in-scope ones. `CitationScorer` is `na` when the answer cites nothing.
+- Semantic/hybrid retrieval calls `embed_batch` on the embedder, which the `EmbeddingClient`
+  protocol already required. Custom embedders with only `embed` must add it, and need a
+  `cache_key` string to share vectors between instances or persist them to disk.
+
+### Added
+- `OpenAIEmbeddingClient(dimensions=...)`.
 
 ### Internal
 - CI has an `extras` job that installs the optional extras and runs a real MCP client against the

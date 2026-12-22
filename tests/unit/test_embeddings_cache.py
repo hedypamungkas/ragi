@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+from ragi.embeddings._batch import MAX_BATCH_CHARS, MAX_BATCH_TEXTS, iter_batches
 from ragi.embeddings.cache import (
     _EMBEDDING_CACHE,
     _EmbeddingIndexCache,
@@ -14,12 +15,23 @@ from ragi.embeddings.cache import (
 from ragi.types import Chunk
 
 
-async def _embed(text: str):
-    return [float(len(text)), 1.0]
+class _Embedder:
+    """Counts requests; ``cache_key=None`` models a client that declares no identity."""
+
+    def __init__(self, cache_key="model-a", dim=2, result="vector"):
+        self.cache_key, self.dim, self.result = cache_key, dim, result
+        self.batches: list[int] = []
+
+    async def embed(self, text):
+        return (await self.embed_batch([text]))[0]
+
+    async def embed_batch(self, texts):
+        self.batches.append(len(texts))
+        return [None if self.result is None else [float(len(t))] * self.dim for t in texts]
 
 
-async def _embed_none(text: str):
-    return None
+_embed = _Embedder()
+_embed_none = _Embedder(result=None)
 
 
 def test_cache_builds_then_hits():
@@ -53,14 +65,40 @@ def test_clear_resets():
 class TestSignature:
     def test_signature_is_content_based_and_stable(self):
         chunks = [Chunk("c1", "d1", "hello"), Chunk("c2", "d2", "world")]
-        a = _EmbeddingIndexCache._signature(chunks)
-        b = _EmbeddingIndexCache._signature(chunks)
-        assert a == b and len(a) == 64  # sha256 hex
+        cache = _EmbeddingIndexCache()
+        a = cache._signature(chunks, _Embedder())
+        b = cache._signature(chunks, _Embedder())  # another instance, same declared identity
+        assert a == b and a.startswith("v2:")
 
     def test_signature_changes_with_content(self):
-        a = _EmbeddingIndexCache._signature([Chunk("c1", "d1", "hello")])
-        b = _EmbeddingIndexCache._signature([Chunk("c1", "d1", "goodbye")])
+        a = _EmbeddingIndexCache()._signature([Chunk("c1", "d1", "hello")], _embed)
+        b = _EmbeddingIndexCache()._signature([Chunk("c1", "d1", "goodbye")], _embed)
         assert a != b
+
+
+class TestBatching:
+    def test_corpus_is_embedded_in_bounded_batches(self):
+        """Issue #15: one request per batch, not one per chunk."""
+        embedder = _Embedder()
+        chunks = [Chunk(f"c{i}", "d", f"text {i}") for i in range(MAX_BATCH_TEXTS * 2 + 5)]
+        emb, ok = asyncio.run(_EmbeddingIndexCache().get_or_build(chunks, embedder))
+        assert ok and len(emb) == len(chunks)
+        assert embedder.batches == [MAX_BATCH_TEXTS, MAX_BATCH_TEXTS, 5]
+
+    def test_batches_are_bounded_by_characters_and_keep_order(self):
+        big = "x" * (MAX_BATCH_CHARS + 1)
+        texts = ["a", big, "b", "c"]
+        assert list(iter_batches(texts)) == [["a"], [big], ["b", "c"]]
+
+    def test_mixed_dimensions_are_not_cached(self):
+        class _Mixed(_Embedder):
+            async def embed_batch(self, texts):
+                return [[1.0] * (i + 1) for i in range(len(texts))]
+
+        cache = _EmbeddingIndexCache()
+        chunks = [Chunk("c1", "d", "a"), Chunk("c2", "d", "b")]
+        assert asyncio.run(cache.get_or_build(chunks, _Mixed())) == (None, False)
+        assert cache._index == {}
 
 
 class TestDiskPersistence:
@@ -73,15 +111,23 @@ class TestDiskPersistence:
 
         # a fresh cache reading the same file hits without re-embedding
         cache2 = _EmbeddingIndexCache(cache_path=str(path))
-        calls = {"n": 0}
-
-        async def counting_embed(text):
-            calls["n"] += 1
-            return [1.0]
-
-        emb, ok = asyncio.run(cache2.get_or_build(chunks, counting_embed))
+        same_model = _Embedder()
+        emb, ok = asyncio.run(cache2.get_or_build(chunks, same_model))
         assert ok is True and emb is not None
-        assert calls["n"] == 0  # served from disk, no re-embed
+        assert same_model.batches == []  # served from disk, no re-embed
+
+        # Issue #10: a different model must not be served the old model's vectors after a restart
+        other = _Embedder(cache_key="model-b", dim=3)
+        emb, _ = asyncio.run(_EmbeddingIndexCache(cache_path=str(path)).get_or_build(chunks, other))
+        assert other.batches == [1] and len(emb["c1"]) == 3
+
+    def test_entries_without_a_model_identity_are_ignored_and_dropped(self, tmp_path):
+        path = tmp_path / "emb.json"
+        path.write_text(json.dumps({"a" * 64: {"c1": [0.1]}}), encoding="utf-8")  # 1.0.x format
+        cache = _EmbeddingIndexCache(cache_path=str(path))
+        chunks = [Chunk("c1", "d1", "hello")]
+        asyncio.run(cache.get_or_build(chunks, _Embedder(cache_key=None)))
+        assert json.loads(path.read_text()) == {}  # an undeclared model is not persisted either
 
     def test_load_missing_file_is_noop(self, tmp_path):
         cache = _EmbeddingIndexCache(cache_path=str(tmp_path / "absent.json"))
@@ -106,10 +152,10 @@ class TestDiskPersistence:
 
     def test_load_skips_non_dict_emb_map(self, tmp_path):
         path = tmp_path / "mixed.json"
-        path.write_text(json.dumps({"good_sig": {"cid": [0.1]}, "bad_sig": "notdict"}), encoding="utf-8")
+        path.write_text(json.dumps({"v2:good_sig": {"cid": [0.1]}, "v2:bad_sig": "notdict"}), encoding="utf-8")
         cache = _EmbeddingIndexCache(cache_path=str(path))
         cache._load_disk()
-        assert "good_sig" in cache._index and "bad_sig" not in cache._index
+        assert "v2:good_sig" in cache._index and "v2:bad_sig" not in cache._index
 
     def test_load_is_lazy_and_runs_once(self, tmp_path):
         path = tmp_path / "emb.json"
