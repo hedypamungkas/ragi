@@ -12,11 +12,13 @@ raising -- a retrieval stage must never break the run over a provider hiccup.
 from __future__ import annotations
 
 import logging
+import os
 from typing import TYPE_CHECKING
 
 from ragi._internal.http import BearerAuth, HttpTransport
 from ragi.embeddings._batch import iter_batches
-from ragi.errors import LLMError
+from ragi.errors import ConfigError, LLMError
+from ragi.fallback import fallback
 
 if TYPE_CHECKING:
     pass
@@ -104,3 +106,28 @@ class OpenAIEmbeddingClient:
 
     async def close(self) -> None:
         await self._transport.close()
+
+
+def build_embedder(conf: dict | None) -> OpenAIEmbeddingClient | None:
+    """Build the embedding client from the ``embedder:`` config section.
+
+    The API key is read from the environment variable named by ``api_key_env`` (default
+    ``OPENAI_API_KEY``), never from the config file. Returns ``None`` when the section is absent, or
+    (with a warning) when the key is unset, so the pipeline degrades; ``ragi.strict`` raises instead.
+    """
+    if not isinstance(conf, dict):
+        return None
+    provider = str(conf.get("provider") or "openai").lower()
+    if provider != "openai":
+        raise ConfigError(
+            f"Unknown embedder provider {provider!r}. Available: openai (any OpenAI-compatible base_url)."
+        )
+    key_env = conf.get("api_key_env") or "OPENAI_API_KEY"
+    api_key = os.environ.get(key_env, "")
+    if not api_key:
+        fallback(_logger, "embedder: environment variable %s is not set; continuing without it", key_env)
+        return None
+    options = {k: conf[k] for k in ("model", "dimensions", "timeout") if conf.get(k) is not None}
+    return OpenAIEmbeddingClient(
+        api_key, base_url=conf.get("base_url") or os.environ.get("OPENAI_BASE_URL") or None, **options
+    )

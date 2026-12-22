@@ -68,7 +68,8 @@ bm25+rerank`). Augmentation is a separate agent seam (not auto-composed).
 
 ## Production posture
 
-- **Fail-soft** everywhere (rerank outages → `rerank:failed(...)`, never silent).
+- **Fail-soft serving** (rerank outages → `rerank:failed(...)`, never silent). Every degradation goes
+  through `ragi.fallback.fallback()`, which raises inside `ragi.strict()`; the measuring CLI commands use it.
 - **SSRF guard** + **3-layer size cap** on remote sources.
 - **CI gates** (`.github/workflows/ci.yml`): ruff/format (HARD) + pytest-cov (ratcheting floor) +
   bandit + pip-audit (HARD) + mypy (SOFT). See `CONTRIBUTING.md`.

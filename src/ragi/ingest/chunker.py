@@ -25,6 +25,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Coroutine
 from typing import Any
 
+from ragi.fallback import fallback
 from ragi.registry import chunker_registry, register_chunker
 from ragi.types import Chunk, Document
 
@@ -218,6 +219,8 @@ def _run_sync(coro: Coroutine[Any, Any, list[Chunk]]) -> list[Chunk]:
 @register_chunker(
     "semantic",
     description="Embedding-aware semantic chunking (greedy sentence merge by cosine)",
+    config_aliases={"semantic_threshold": "threshold"},
+    inject=["embedder"],
 )
 class SemanticChunker(BaseChunker):
     """Embedding-aware semantic chunking.
@@ -231,7 +234,7 @@ class SemanticChunker(BaseChunker):
     degrades to :class:`SentenceChunker` so semantic mode never silently drops content.
     """
 
-    def __init__(self, embedder, threshold: float = 0.76, max_chunk_size: int = 800):
+    def __init__(self, embedder=None, threshold: float = 0.76, max_chunk_size: int = 800):
         self.embedder = embedder
         self.threshold = threshold
         self.max_chunk_size = max_chunk_size
@@ -242,6 +245,9 @@ class SemanticChunker(BaseChunker):
         text = document.content.strip()
         if not text:
             return []
+        if self.embedder is None:
+            fallback(_logger, "SemanticChunker: no embedder provided; degrading to sentence chunking")
+            return self._sentence_chunker.chunk(document)
         # Same sentence regex as SentenceChunker.chunk (kept as a stored helper per spec).
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
         if not sentences:
@@ -251,7 +257,8 @@ class SemanticChunker(BaseChunker):
             # Embedder unavailable -> degrade to size-based sentence chunking. Fail-soft but
             # OBSERVABLE (warns), matching the retriever/reranker/rewriter seams that stamp a
             # marker: a silent degradation here would corrupt evals comparing chunkers.
-            _logger.warning(
+            fallback(
+                _logger,
                 "SemanticChunker: embedder returned all-None vectors for %r; degrading to sentence chunking.",
                 getattr(document, "id", "<unknown>"),
             )

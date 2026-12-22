@@ -60,7 +60,8 @@ imports the builtins. YAML-driven plugin loading via `custom_modules: [...]`.
 - `from __future__ import annotations`; modern unions (`list[Chunk] | None`); stdlib logging.
 - Module docstring: `"""ragi/<path> -- short description."""`.
 - **Zero `koboi.*` imports** (the lib is a decoupled extraction). Couple only through Protocols.
-- Fail-soft: optional components warn-and-fallback; never crash a retrieval/eval run.
+- Fail-soft: report every degradation with `ragi.fallback.fallback(_logger, ...)`, not a plain warning. It
+  warns when serving and raises in `ragi eval` / `compare`, so a score never describes a different stack.
 - Tests: pytest, `asyncio_mode="auto"`; mock providers (`MockEmbeddingClient`/`MockChatClient`/
   `MockReranker`) keep the suite **zero-API-key**.
 

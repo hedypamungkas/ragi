@@ -24,6 +24,7 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from ragi.fallback import fallback
 from ragi.retrieval.retriever import BaseRetriever
 
 if TYPE_CHECKING:
@@ -116,7 +117,8 @@ class QueryRewriter:
 
         # mode is "llm" or "hyde" -- both need a chat client.
         if self._client is None:
-            _logger.warning(
+            fallback(
+                _logger,
                 "rewrite mode %r requested but no chat client configured; using rule-based result",
                 mode,
             )
@@ -138,6 +140,7 @@ class QueryRewriter:
 
         if not text:
             # LLM unavailable/failed/empty -> fall back to the rule-normalized (or raw) query.
+            fallback(_logger, "%s rewrite returned nothing; using the rule-normalized query", mode)
             effective = (normalized or query) if self._fallback else query
             return effective, {"original": query, "rewritten": effective, "method": "rule-fallback"}
 

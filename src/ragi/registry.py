@@ -11,6 +11,7 @@ retrievers only; v0.2 will layer rerank + augmentation + rewrite on top.
 
 from __future__ import annotations
 
+import difflib
 import importlib
 import inspect
 import logging
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
     from ragi.protocols import ChatClient, EmbeddingClient
     from ragi.retrieval.retriever import BaseRetriever
     from ragi.types import Chunk
+
+from ragi.fallback import fallback
 
 _logger = logging.getLogger(__name__)
 
@@ -131,9 +134,15 @@ parser_registry = ComponentRegistry("parser")
 # ---------------------------------------------------------------------------
 
 
-def register_chunker(name: str, description: str = "", *, config_aliases: dict[str, str] | None = None):
+def register_chunker(
+    name: str,
+    description: str = "",
+    *,
+    config_aliases: dict[str, str] | None = None,
+    inject: list[str] | None = None,
+):
     def decorator(cls: type) -> type:
-        chunker_registry.register(name, cls, description=description, config_aliases=config_aliases)
+        chunker_registry.register(name, cls, description=description, config_aliases=config_aliases, inject=inject)
         return cls
 
     return decorator
@@ -168,11 +177,12 @@ def register_parser(name: str, description: str = ""):
 # ---------------------------------------------------------------------------
 
 
-def _build_chunker(conf: dict[str, Any]) -> BaseChunker:
+def _build_chunker(conf: dict[str, Any], embedder: EmbeddingClient | None = None) -> BaseChunker:
     chunker_name = conf.get("chunker", "paragraph")
     entry = chunker_registry.get(chunker_name)
     if entry is None:
-        _logger.warning(
+        fallback(
+            _logger,
             "Unknown chunker '%s', falling back to 'paragraph'. Available: %s",
             chunker_name,
             chunker_registry.list_available(),
@@ -180,7 +190,10 @@ def _build_chunker(conf: dict[str, Any]) -> BaseChunker:
         entry = chunker_registry.get("paragraph")
         if entry is None:
             raise ValueError("No chunkers registered")
-    return entry.cls(**_resolve_kwargs(entry, conf))
+    kwargs = _resolve_kwargs(entry, conf)
+    if "embedder" in entry.inject:
+        kwargs["embedder"] = embedder
+    return entry.cls(**kwargs)
 
 
 def _build_retriever(
@@ -192,7 +205,8 @@ def _build_retriever(
     retriever_name = conf.get("retriever", "keyword")
     entry = retriever_registry.get(retriever_name)
     if entry is None:
-        _logger.warning(
+        fallback(
+            _logger,
             "Unknown retriever '%s', falling back to 'keyword'. Available: %s",
             retriever_name,
             retriever_registry.list_available(),
@@ -225,7 +239,7 @@ def _resolve_kwargs(entry: ComponentEntry, conf: dict[str, Any]) -> dict[str, An
     return kwargs
 
 
-def _load_documents(conf: dict[str, Any]) -> tuple[BaseChunker, list[Chunk]]:
+def _load_documents(conf: dict[str, Any], embedder: EmbeddingClient | None = None) -> tuple[BaseChunker, list[Chunk]]:
     """Load, parse, and chunk documents from config. Returns ``(chunker, chunks)``.
 
     Each ``documents[]`` entry selects a source:
@@ -251,7 +265,7 @@ def _load_documents(conf: dict[str, Any]) -> tuple[BaseChunker, list[Chunk]]:
     )
     from ragi.types import Document
 
-    chunker = _build_chunker(conf)
+    chunker = _build_chunker(conf, embedder)
     doc_cache_path = conf.get("document_cache_path")
     doc_cache = DocumentCache(doc_cache_path) if doc_cache_path else None
 
@@ -259,7 +273,7 @@ def _load_documents(conf: dict[str, Any]) -> tuple[BaseChunker, list[Chunk]]:
         if any(ch in path for ch in "*?["):
             matches = sorted(PathlibPath(p) for p in _glob.glob(path, recursive=True) if PathlibPath(p).is_file())
             if not matches:
-                _logger.warning("RAG glob pattern %r matched no files", path)
+                fallback(_logger, "RAG glob pattern %r matched no files", path)
             return matches
         p = PathlibPath(path)
         if p.is_dir():
@@ -268,7 +282,7 @@ def _load_documents(conf: dict[str, Any]) -> tuple[BaseChunker, list[Chunk]]:
                 _logger.warning("RAG directory %r contains no files", path)
             return matches
         if not p.is_file():
-            _logger.warning("RAG document path does not exist: %s", path)
+            fallback(_logger, "RAG document path does not exist: %s", path)
         return [p] if p.is_file() else []
 
     def _resolve_entry(entry: Any):
@@ -304,7 +318,7 @@ def _load_documents(conf: dict[str, Any]) -> tuple[BaseChunker, list[Chunk]]:
         if source == "firecrawl":
             yield from fetch_firecrawl_entry(entry, doc_cache)
             return
-        _logger.warning("Unknown/unsupported document source %r; skipping", source)
+        fallback(_logger, "Unknown/unsupported document source %r; skipping", source)
 
     max_mb = int(conf.get("max_document_size_mb", 10))
     max_bytes = max_mb * 1024 * 1024
@@ -337,6 +351,55 @@ def _load_documents(conf: dict[str, Any]) -> tuple[BaseChunker, list[Chunk]]:
 # ---------------------------------------------------------------------------
 
 
+# Keys read by the builder itself; component options come from the constructors in the registries.
+_TOP_LEVEL_KEYS = {
+    *("enabled", "chunker", "retriever", "documents", "custom_modules", "top_k"),
+    *("document_cache_path", "max_document_size_mb", "query_rewrite", "hyde"),
+}
+_SECTION_KEYS = {
+    "embedder": {"provider", "model", "base_url", "dimensions", "timeout", "api_key_env"},
+    "chat": {"provider", "model", "base_url", "timeout", "api_key_env"},
+    "rerank": {"provider", "model", "base_url", "api_key", "timeout", "fetch_multiplier", "score_threshold"},
+    "rewrite": {"query_cache_size", "fallback_to_raw"},
+    "vectorstore": {"backend", "dim", "collection", "path", "dsn", "table"},
+}
+
+
+def _embedder_user(conf: dict[str, Any]) -> str | None:
+    """Name the selected component that needs an embedder, or ``None`` for a lexical stack."""
+    if conf.get("retriever") == "vectorstore":
+        return "retriever 'vectorstore'"
+    for kind, registry in (("retriever", retriever_registry), ("chunker", chunker_registry)):
+        entry = registry.get(conf.get(kind, ""))
+        if entry is not None and "embedder" in entry.inject:
+            return f"{kind} '{conf[kind]}'"
+    return None
+
+
+def _check_config(conf: dict[str, Any]) -> None:
+    """Report keys nothing reads (usually typos). An option of an unselected component is fine."""
+    known = _TOP_LEVEL_KEYS | set(_SECTION_KEYS)
+    for registry in (chunker_registry, retriever_registry):
+        for name in registry.list_available():
+            entry = registry.get(name)
+            renamed = set(entry.config_aliases.values())
+            known |= (set(entry.parameters) - renamed - set(entry.inject) - {"chunks"}) | set(entry.config_aliases)
+    _check_keys("config", conf, known)
+    for section, keys in _SECTION_KEYS.items():
+        value = conf.get(section)
+        if isinstance(value, dict):
+            _check_keys(section, value, keys)
+        elif value:
+            fallback(_logger, "'%s' must be a mapping, got %s; ignoring it", section, type(value).__name__)
+
+
+def _check_keys(where: str, conf: dict[str, Any], known: set[str]) -> None:
+    for key in sorted(set(conf) - known, key=str):
+        close = difflib.get_close_matches(str(key), known, n=1)
+        hint = f" Did you mean '{close[0]}'?" if close else ""
+        fallback(_logger, "Unknown key '%s' in %s is ignored.%s", key, where, hint)
+
+
 def build_pipeline(
     conf: dict[str, Any],
     *,
@@ -350,13 +413,27 @@ def build_pipeline(
     query before the rerank stage over-fetches) -> optional ``CrossEncoderReranker`` wrapper
     (``rerank`` dict). Returns the (possibly wrapped) retriever, or ``None`` if disabled /
     no documents. ``embedder`` is injected into semantic/hybrid retrievers; ``chat_client``
-    into the rewriter. Augmentation is a separate agent seam -- NOT composed here (callers
+    into the rewriter. When not passed, they are built from the config's ``embedder:`` and
+    ``chat:`` sections. Inside :func:`ragi.strict` a fallback raises instead of degrading.
+    Augmentation is a separate agent seam -- NOT composed here (callers
     wrap the returned retriever in an ``AugmentationStrategy`` for agent integration).
     """
     if not conf or not conf.get("enabled", True):
         return None
 
-    _, all_chunks = _load_documents(conf)
+    from ragi.chat.openai import build_chat_client
+    from ragi.embeddings.openai import build_embedder
+
+    load_custom_components(conf.get("custom_modules") or [])
+    _check_config(conf)
+    if embedder is None and (user := _embedder_user(conf)):
+        embedder = build_embedder(conf.get("embedder"))
+        if embedder is None:
+            fallback(_logger, "%s needs an embedder: add an 'embedder:' section or pass embedder=", user)
+    if chat_client is None and (conf.get("query_rewrite") or conf.get("hyde")):
+        chat_client = build_chat_client(conf.get("chat"))
+
+    _, all_chunks = _load_documents(conf, embedder)
     if not all_chunks:
         _logger.warning("RAG enabled but no documents loaded")
         return None
@@ -415,4 +492,4 @@ def load_custom_components(custom_modules: list[str]) -> None:
         try:
             importlib.import_module(module_path)
         except ImportError as e:
-            _logger.warning("Failed to import custom module '%s': %s", module_path, e)
+            fallback(_logger, "Failed to import custom module '%s': %s", module_path, e)

@@ -1,9 +1,12 @@
 # VectorStore-backed retrieval with Chroma (persistent client).
-# Needs `pip install -e ".[vectorstore-chroma]"` + an EmbeddingClient (programmatic).
+# Needs `pip install -e ".[vectorstore-chroma]"` and OPENAI_API_KEY.
 enabled: true
 chunker: paragraph
 retriever: vectorstore
 top_k: 10
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint; set base_url for a gateway
+  model: text-embedding-3-small
 vectorstore:
   backend: chroma
   collection: ragi

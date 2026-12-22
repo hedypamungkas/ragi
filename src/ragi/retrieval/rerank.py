@@ -33,6 +33,7 @@ from typing import Any
 
 from ragi._internal.http import BearerAuth, HttpTransport
 from ragi.errors import LLMInvalidRequestError
+from ragi.fallback import fallback
 from ragi.retrieval.retriever import BaseRetriever
 from ragi.types import RetrievalResult
 
@@ -222,7 +223,8 @@ def build_rerank_client(conf: dict | None) -> RerankBackend | None:
 
     api_key = cfg.get("api_key") or os.environ.get(f"{provider.upper()}_API_KEY", "")
     if not api_key:
-        _logger.warning(
+        fallback(
+            _logger,
             "rerank provider %r has no api_key; cross-encoder rerank disabled (falling back).",
             provider,
         )
@@ -293,7 +295,8 @@ class CrossEncoderReranker(BaseRetriever):
         ranked = await self._backend.rerank(query, documents, top_n=top_k)
         if not ranked:  # backend failed/empty -> fail-soft to base order (ALWAYS observable)
             base_method = results[0].retrieval_method
-            _logger.warning(
+            fallback(
+                _logger,
                 "Rerank backend %s returned no usable results; returning base results (fail-soft).",
                 self._provider,
             )

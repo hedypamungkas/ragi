@@ -157,8 +157,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     """Serve a pipeline as a read-only MCP server (stdio default, or --transport http).
 
-    Needs the ``[mcp]`` extra. Lexical + rerank configs serve directly; semantic/hybrid
-    degrade to keyword (the CLI does not wire an embedder in v0.3).
+    Needs the ``[mcp]`` extra. Semantic/hybrid/vectorstore configs need an ``embedder:`` section;
+    serving is fail-soft, so without a working embedder they degrade with a warning.
     """
     from ragi.export.mcp import serve_from_config
 
@@ -221,6 +221,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("-n", type=int, default=None)
     p_cmp.set_defaults(func=cmd_compare)
 
+    for p in (p_ingest, p_eval, p_cmp):
+        p.add_argument(
+            "--allow-fallback",
+            action="store_true",
+            help="warn instead of failing when a component is unavailable or misconfigured",
+        )
+
     p_serve = sub.add_parser("serve", help="serve a pipeline as a read-only MCP server")
     p_serve.add_argument("config", help="path to pipeline YAML")
     p_serve.add_argument(
@@ -241,7 +248,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
     try:
-        return args.func(args)
+        # Measuring commands are strict; `serve` stays fail-soft.
+        with ragi.strict(not getattr(args, "allow_fallback", True)):
+            return args.func(args)
+    except ragi.FallbackError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        print(
+            "The configured stack did not run, so there is nothing valid to report. Fix the cause, "
+            "or pass --allow-fallback to continue with the weaker component.",
+            file=sys.stderr,
+        )
+        return 1
     except KeyboardInterrupt:
         return 130
     except SystemExit:

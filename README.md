@@ -100,6 +100,25 @@ results = asyncio.run(retriever.retrieve("how do refunds work", top_k=5))
 print(results[0].chunk.content)
 ```
 
+### Embeddings and strict evals
+
+Semantic, hybrid and vectorstore stacks need an `embedder:` section. `query_rewrite` and `hyde` need
+a `chat:` section with the same keys:
+
+```yaml
+retriever: hybrid
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint
+  model: text-embedding-3-small
+  # base_url: https://gateway.example/v1
+  # api_key_env: MY_GATEWAY_KEY  # variable that holds the key; default OPENAI_API_KEY
+```
+
+`ragi eval`, `compare` and `ingest` fail if part of the stack cannot run: a missing key, an
+unreachable provider, or a misspelt name or option. Otherwise you would get a score for a different
+stack. Pass `--allow-fallback` to continue with a warning. `ragi serve` and the library stay
+fail-soft; use `with ragi.strict():` to opt in.
+
 ### Reproduce the MS MARCO baseline
 
 This needs a source checkout, because the golden set is built locally:
@@ -193,7 +212,8 @@ ragi.build_pipeline({
     "retriever": "vectorstore",
     "vectorstore": {"backend": "faiss"},   # or chroma / pgvector / memory
     "documents": [{"path": "data/corpus"}],
-}, embedder=OpenAIEmbeddingClient(api_key=...))
+    "embedder": {"model": "text-embedding-3-small"},   # or pass embedder=...
+})
 ```
 
 `memory` is always available; `faiss` (`[vector-faiss]`), `chroma` (`[vectorstore-chroma]`), and
@@ -210,8 +230,8 @@ CI gates (ruff / format / coverage / bandit / pip-audit), packaging, and dev doc
 - **Framework-agnostic by Protocol, not inheritance** — adapt any framework's objects.
 - **Eval-first** — a `StandaloneEvalRunner` drives the retriever directly (isolating
   retrieval quality from LLM variance), not an agent loop.
-- **Fail-safe / fail-soft** — unknown components warn-and-fallback; rerank outages
-  return base results, never crash a run.
+- **Fail-soft serving, strict measurement** — when serving, unknown components warn-and-fallback and
+  rerank outages return base results; when measuring, either one fails the run.
 
 ## License
 

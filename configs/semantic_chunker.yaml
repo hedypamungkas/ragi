@@ -1,12 +1,16 @@
 # Embedding-aware semantic chunking (greedy merge of adjacent sentences by cosine similarity).
-# Needs an EmbeddingClient (programmatic; the chunker embeds via embed_batch).
+# Needs OPENAI_API_KEY.
+# Run:  OPENAI_API_KEY=... ragi compare configs/bm25_baseline.yaml configs/semantic_chunker.yaml --dataset msmarco
 enabled: true
 chunker: semantic
 retriever: bm25
 top_k: 10
 k1: 1.5
 b: 0.75
-# semantic chunker params (read by the chunker when an embedder is threaded into build_pipeline)
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint; set base_url for a gateway
+  model: text-embedding-3-small
+# semantic chunker params
 semantic_threshold: 0.76
 max_chunk_size: 800
 documents:

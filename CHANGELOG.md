@@ -42,6 +42,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `documents`. **`--dataset tydi-id` with an MS MARCO config now searches the TyDi corpus.**
 - README quickstart works from a plain `pip install` and is executed in CI. Selecting `msmarco` or
   `tydi-id` before building it now explains how to build it.
+- **The CLI can run embedding and rewrite stacks.** It never built an embedder or chat client, so
+  `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
+- `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
+- `custom_modules:` in a config is loaded, as documented.
+- HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Security
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
@@ -58,6 +63,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   always blocked before, but never link-local or metadata addresses.
 
 ### Changed
+- **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
+  provider failure, unknown component or config key, missing document path. `--allow-fallback`
+  restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.
   `MetricSummary` has `n_na` and `n_error`; its `n` counts scored cases only.
 - A rubric dimension FAILS when over 10% of its applicable cases errored, and a run with no
@@ -73,6 +81,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 - `OpenAIEmbeddingClient(dimensions=...)`.
+- `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
+- `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal
 - CI has an `extras` job that installs the optional extras and runs a real MCP client against the

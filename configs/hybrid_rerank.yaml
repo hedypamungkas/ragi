@@ -1,5 +1,5 @@
-# Hybrid (BM25 + semantic RRF) + Jina rerank -- the full stack. Needs an EmbeddingClient
-# (programmatic) + JINA_API_KEY. Use as a library; not CLI-wired in v0.2.
+# Hybrid (keyword + semantic RRF) + Jina rerank -- the full stack. Needs both API keys.
+# Run:  OPENAI_API_KEY=... JINA_API_KEY=... ragi eval configs/hybrid_rerank.yaml --dataset msmarco -n 120
 enabled: true
 chunker: paragraph
 retriever: hybrid
@@ -7,6 +7,9 @@ top_k: 10
 rrf_k: 60
 semantic_weight: 1.0
 keyword_weight: 1.0
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint; set base_url for a gateway
+  model: text-embedding-3-small
 rerank:
   provider: jina
   model: jina-reranker-v3
