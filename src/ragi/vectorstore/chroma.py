@@ -3,7 +3,9 @@
 Import-gated behind the ``vectorstore-chroma`` extra (``chromadb``). Delegates storage +
 ANN to a Chroma collection. The client kind is chosen from ``path``:
 
-- ``path`` is an ``http(s)://`` URL -> ``chromadb.HttpClient()`` (a separate chroma server)
+- ``path`` is an ``http(s)://`` URL -> ``chromadb.HttpClient(...)`` for that server. Without a port
+  the URL default applies (80 / 443, not Chroma's 8000); a path prefix is kept, and
+  ``user:password@`` is sent as basic auth. Token auth: chromadb's own ``CHROMA_CLIENT_AUTH_*``.
 - ``path`` is a local directory -> ``chromadb.PersistentClient(path=path)`` (on-disk)
 - ``path`` is None -> ``chromadb.EphemeralClient()`` (in-process, lost on exit)
 
@@ -17,8 +19,11 @@ via ``1.0 - dist`` for parity with the other backends' higher-is-better conventi
 
 from __future__ import annotations
 
+import base64
 import logging
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 from ragi.errors import LLMInvalidRequestError
 from ragi.types import Chunk, RetrievalResult
@@ -47,7 +52,38 @@ def _require_chroma() -> None:
 
 
 def _looks_like_url(s: str) -> bool:
-    return s.startswith("http://") or s.startswith("https://")
+    """True for any URL, and for ``host:port`` without a scheme (never meant as a folder name)."""
+    return "://" in s or re.match(r"[\w.-]+:\d+(/|$)", s) is not None
+
+
+def _http_client_args(url: str) -> dict[str, Any]:
+    """Turn the configured server URL into ``chromadb.HttpClient`` arguments."""
+    problem = None
+    try:
+        parts = urlsplit(url)
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+        if parts.scheme not in ("http", "https"):
+            problem = "it must start with http:// or https://"
+        elif not parts.hostname:
+            problem = "it has no hostname"
+        elif parts.query or parts.fragment:
+            problem = "a query string or fragment is not supported"
+    except ValueError:
+        problem = "the host or port is malformed"
+    if problem:  # raised here, without the URL or a cause: either could repeat a password
+        raise LLMInvalidRequestError(f"(vectorstore-chroma) invalid Chroma server URL: {problem}")
+    headers = None
+    if parts.username is not None:
+        credentials = f"{unquote(parts.username)}:{unquote(parts.password or '')}"
+        headers = {"Authorization": "Basic " + base64.b64encode(credentials.encode()).decode()}
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return {
+        # A full URL, because chromadb drops a path prefix given any other way.
+        "host": f"{parts.scheme}://{host}:{port}{parts.path.rstrip('/')}",
+        "port": port,
+        "ssl": parts.scheme == "https",
+        "headers": headers,
+    }
 
 
 class ChromaVectorStore:
@@ -62,9 +98,7 @@ class ChromaVectorStore:
         _require_chroma()
         self._embedder = embedder
         if path is not None and _looks_like_url(path):
-            # Operator is expected to point chroma's HttpClient at the right host/port
-            # via chromadb's own env/config; we just pick the client kind from the URL.
-            client = chromadb.HttpClient()  # type: ignore[union-attr]
+            client = chromadb.HttpClient(**_http_client_args(path))  # type: ignore[union-attr]
         elif path is not None:
             client = chromadb.PersistentClient(path=path)  # type: ignore[union-attr]
         else:

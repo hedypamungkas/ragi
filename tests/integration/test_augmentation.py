@@ -86,3 +86,45 @@ def test_onthefly_abstention_leaves_message_unchanged():
     assert out[-1]["content"] == "refund policy?"  # ABSTENTION_MARKER path
     assert "refund policy?" in aug._cache  # the marker itself is cached
     assert aug._cache["refund policy?"] == ABSTENTION_MARKER
+
+
+class _RecordingRetriever(KeywordRetriever):
+    def __init__(self):
+        super().__init__(chunks=CHUNKS)
+        self.queries = []
+
+    async def retrieve(self, query, top_k=3, metadata_filter=None):
+        self.queries.append(query)
+        return await super().retrieve(query, top_k=top_k, metadata_filter=metadata_filter)
+
+
+def test_onthefly_repeated_calls_do_not_wrap_their_own_output():
+    # An agent loop calls the LLM several times per user turn (issue #11).
+    retriever = _RecordingRetriever()
+    aug = OnTheFlyAugmentation(retriever, top_k=1)
+    msgs = [{"role": "user", "content": "refund policy?"}]
+    first = asyncio.run(aug.augment_for_llm(msgs))[-1]["content"]
+    msgs += [{"role": "assistant", "content": "calling a tool"}, {"role": "tool", "content": "tool output"}]
+    for _ in range(3):
+        msgs = asyncio.run(aug.augment_for_llm(msgs))
+    assert msgs[0]["content"] == first
+    assert first.count("Document context:") == 1
+    assert retriever.queries == ["refund policy?"]
+
+
+def test_onthefly_new_turn_is_still_augmented():
+    retriever = _RecordingRetriever()
+    aug = OnTheFlyAugmentation(retriever, top_k=1)
+    msgs = asyncio.run(aug.augment_for_llm([{"role": "user", "content": "refund policy?"}]))
+    msgs.append({"role": "user", "content": "refund days?"})
+    asyncio.run(aug.augment_for_llm(msgs))
+    assert msgs[-1]["content"].endswith("Question: refund days?")
+    assert retriever.queries == ["refund policy?", "refund days?"]
+
+
+def test_onthefly_caches_are_bounded():
+    aug = OnTheFlyAugmentation(KeywordRetriever(chunks=CHUNKS), top_k=1)
+    for i in range(300):
+        asyncio.run(aug.augment_for_llm([{"role": "user", "content": f"refund policy {i}?"}]))
+    assert len(aug._cache) == 256
+    assert "refund policy 299?" in aug._cache

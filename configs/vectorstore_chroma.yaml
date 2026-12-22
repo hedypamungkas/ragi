@@ -7,6 +7,6 @@ top_k: 10
 vectorstore:
   backend: chroma
   collection: ragi
-  path: data/chroma  # persistent dir (or an http(s) URL for a Chroma server)
+  path: data/chroma  # persistent dir (or a server URL with its port, e.g. http://chroma.example:8000)
 documents:
   - path: data/ir_corpus

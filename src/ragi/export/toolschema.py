@@ -25,6 +25,15 @@ SEARCH_DESCRIPTION = (
     "relevance score. Use this to ground answers in the indexed documents."
 )
 
+# Bounds advertised in the schema and enforced by the MCP server and the SDK adapters.
+MIN_TOP_K = 1
+MAX_TOP_K = 50
+
+
+def clamp_top_k(top_k: int) -> int:
+    """Clamp a caller-supplied ``top_k`` to the advertised bounds."""
+    return max(MIN_TOP_K, min(top_k, MAX_TOP_K))
+
 
 def search_tool_schema() -> dict[str, Any]:
     """The canonical 3-key ``search`` tool spec (JSON-Schema ``object`` input)."""
@@ -38,8 +47,8 @@ def search_tool_schema() -> dict[str, Any]:
                 "top_k": {
                     "type": "integer",
                     "default": 5,
-                    "minimum": 1,
-                    "maximum": 50,
+                    "minimum": MIN_TOP_K,
+                    "maximum": MAX_TOP_K,
                     "description": "Number of passages to return (default 5).",
                 },
                 "filter": {

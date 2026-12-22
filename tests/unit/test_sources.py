@@ -8,6 +8,9 @@ __enter__/__exit__).
 
 from __future__ import annotations
 
+import http.server
+import socket
+import threading
 import types
 
 import httpx
@@ -32,6 +35,10 @@ def _ssrf_monkey(monkeypatch, addrs):
 
 
 class TestSsrfGuard:
+    @pytest.fixture(autouse=True)
+    def no_opt_in(self, monkeypatch):
+        monkeypatch.delenv("RAGI_SSRF_ALLOW", raising=False)
+
     def test_public_ip_allowed(self, monkeypatch):
         _ssrf_monkey(monkeypatch, ["8.8.8.8"])
         sources._check_url_ssrf("https://example.com/doc")  # no raise
@@ -48,9 +55,84 @@ class TestSsrfGuard:
         with pytest.raises(ValueError):
             sources._check_url_ssrf("https://host/doc")
 
+    @pytest.mark.parametrize(
+        "ip",
+        [
+            "100.64.0.1",  # shared address space (carrier NAT, some VPNs and clouds)
+            "192.0.0.192",
+            "168.63.129.16",  # Azure platform endpoint: a globally routable address
+            "::ffff:100.64.0.1",  # IPv4-mapped
+            "2002:6440:1::",  # 6to4 wrapping 100.64.0.1
+        ],
+    )
+    def test_non_global_and_metadata_addresses_rejected(self, monkeypatch, ip):
+        _ssrf_monkey(monkeypatch, [ip])
+        with pytest.raises(ValueError, match="unauthorized internal IP"):
+            sources._check_url_ssrf("https://host/doc")
+
+    def test_mapped_public_address_allowed(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["::ffff:8.8.8.8"])
+        assert sources._check_url_ssrf("https://host/doc") == ["::ffff:8.8.8.8"]
+
+    @pytest.mark.parametrize(
+        ("allow", "ip"),
+        [
+            ("100.64.0.0/10", "100.64.0.1"),
+            ("10.1.0.0/16, 100.64.0.0/10", "::ffff:100.64.0.1"),
+            ("10.1.2.3", "10.1.2.3"),
+            ("Docs.Corp.Example", "10.1.2.3"),
+            ("fd12:3456::/32", "fd12:3456::1"),
+        ],
+    )
+    def test_opt_in_allows_trusted_hosts_and_networks(self, monkeypatch, allow, ip):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", allow)
+        _ssrf_monkey(monkeypatch, [ip])
+        assert sources._check_url_ssrf("https://docs.corp.example/doc") == [ip]
+
+    @pytest.mark.parametrize("allow", ["10.1.0.0/16", "corp.example", "evil-docs.corp.example"])
+    def test_opt_in_is_exact(self, monkeypatch, allow):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", allow)
+        _ssrf_monkey(monkeypatch, ["10.2.0.1"])
+        with pytest.raises(ValueError, match="unauthorized internal IP"):
+            sources._check_url_ssrf("https://docs.corp.example/doc")
+
+    @pytest.mark.parametrize(
+        "ip",
+        [
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "2002:a9fe:a9fe::",  # 6to4 wrapping 169.254.169.254
+            "fe80::1",
+            "100.100.100.200",
+            "168.63.129.16",
+            "192.0.0.192",
+            "fd00:ec2::254",
+            "fd20:ce::254",
+            "0.0.0.0",
+            "224.0.0.1",
+        ],
+    )
+    def test_opt_in_never_allows_metadata_or_link_local(self, monkeypatch, ip):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", f"0.0.0.0/0,::/0,host,{ip}")
+        _ssrf_monkey(monkeypatch, [ip])
+        with pytest.raises(ValueError, match="unauthorized internal IP"):
+            sources._check_url_ssrf("https://host/doc")
+
+    def test_malformed_opt_in_fails_closed(self, monkeypatch):
+        monkeypatch.setenv("RAGI_SSRF_ALLOW", "10.0.0.0/99")
+        _ssrf_monkey(monkeypatch, ["10.0.0.1"])
+        with pytest.raises(ValueError, match="RAGI_SSRF_ALLOW"):
+            sources._check_url_ssrf("https://host/doc")
+
     def test_missing_hostname_rejected(self):
         with pytest.raises(ValueError, match="hostname not found"):
             sources._check_url_ssrf("not a url")
+
+    @pytest.mark.parametrize("url", ["ftp://host/doc", "gopher://host/doc"])
+    def test_other_schemes_rejected(self, monkeypatch, url):
+        _ssrf_monkey(monkeypatch, ["8.8.8.8"])
+        with pytest.raises(ValueError, match="only http and https"):
+            sources._check_url_ssrf(url)
 
     def test_dns_failure_rejected(self, monkeypatch):
         _ssrf_monkey(monkeypatch, OSError("gaierror"))
@@ -198,6 +280,7 @@ class _ScriptedClient:
     def __init__(self, responses, ssrf_allow=True):
         self._responses = list(responses)
         self.calls = []
+        self.sent_headers = []
 
     def __enter__(self):
         return self
@@ -207,6 +290,7 @@ class _ScriptedClient:
 
     def stream(self, method, url, headers=None):
         self.calls.append(url)
+        self.sent_headers.append(headers)
         item = self._responses.pop(0)
         if isinstance(item, _FakeResp):
             return _StreamCM(item)
@@ -292,6 +376,52 @@ class TestFetchHttp:
         assert client.calls[0].endswith("/start")
         assert client.calls[1].endswith("/final")
 
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "https://other.example/doc",  # host changes
+            "https://h:8443/doc",  # port changes
+            "http://h/doc",  # https -> http downgrade
+            "//other.example/doc",  # scheme-relative
+        ],
+    )
+    def test_cross_origin_redirect_drops_configured_headers(self, monkeypatch, allow_ssrf, location):
+        client = _patch_http_client(monkeypatch, [_FakeResp(302, location=location), _FakeResp(200, body=b"ok")])
+        headers = {
+            "Authorization": "test-auth",
+            "cookie": "test-cookie",
+            "X-Api-Key": "test-key",
+            "Accept": "text/html",
+        }
+        assert sources.fetch_http("https://h/d", headers=headers) == b"ok"
+        assert client.sent_headers == [headers, {"Accept": "text/html"}]
+
+    def test_headers_stay_dropped_when_redirected_back(self, monkeypatch, allow_ssrf):
+        client = _patch_http_client(
+            monkeypatch,
+            [
+                _FakeResp(302, location="https://other.example/hop"),
+                _FakeResp(302, location="https://h/back"),
+                _FakeResp(200, body=b"ok"),
+            ],
+        )
+        sources.fetch_http("https://h/d", headers={"Authorization": "test-auth"})
+        assert client.sent_headers[1:] == [{}, {}]
+
+    @pytest.mark.parametrize(
+        ("start", "location"),
+        [
+            ("https://h/d", "/final"),
+            ("https://h/d", "https://H:443/final"),  # same origin, default port spelled out
+            ("http://h/d", "https://h/final"),  # plain HTTPS upgrade of the same host
+        ],
+    )
+    def test_same_origin_redirect_keeps_configured_headers(self, monkeypatch, allow_ssrf, start, location):
+        client = _patch_http_client(monkeypatch, [_FakeResp(302, location=location), _FakeResp(200, body=b"ok")])
+        headers = {"Authorization": "test-auth"}
+        sources.fetch_http(start, headers=headers)
+        assert client.sent_headers == [headers, headers]
+
     def test_redirect_without_location_raises(self, monkeypatch, allow_ssrf):
         _patch_http_client(monkeypatch, [_FakeResp(301, location=None)])
         with pytest.raises(RuntimeError, match="no Location header"):
@@ -328,6 +458,117 @@ class TestFetchHttp:
         )
         sources.fetch_http("https://h/start")
         assert len(hops) == 2  # one SSRF check per hop
+
+
+# --------------------------------------------------------------------------- #
+# DNS pinning -- the connection goes to the validated address (issue #12)
+# --------------------------------------------------------------------------- #
+class TestDnsPinning:
+    @pytest.fixture(autouse=True)
+    def no_proxy(self, monkeypatch):
+        monkeypatch.setattr(sources, "getproxies", dict, raising=False)
+
+    @staticmethod
+    def _capture(monkeypatch, handler):
+        """Replace the real network layer; ``handler`` sees each outgoing request."""
+        sent = []
+
+        def handle_request(self, request):
+            sent.append(request)
+            return handler(request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+        return sent
+
+    def test_rebinding_record_never_reaches_loopback(self, monkeypatch):
+        """Public answer for the first lookup, loopback afterwards; a real server listens on loopback."""
+        hits = []
+
+        class Internal(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 -- http.server API
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"internal")
+
+            def log_message(self, *a):
+                pass
+
+        real, lookups = socket.getaddrinfo, []
+
+        def rebinding(host, port, *a, **kw):
+            if host not in ("rebind.example", b"rebind.example"):
+                return real(host, port, *a, **kw)
+            lookups.append(host)
+            ip = "93.184.216.34" if len(lookups) == 1 else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Internal) as srv:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            monkeypatch.setattr(socket, "getaddrinfo", rebinding)
+            try:
+                with pytest.raises(ValueError, match="unauthorized internal IP"):
+                    sources.fetch_http(f"http://rebind.example:{srv.server_address[1]}/doc")
+            finally:
+                srv.shutdown()
+        assert hits == []
+
+    def test_connects_to_validated_ip_and_keeps_hostname(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["93.184.216.34"])
+        sent = self._capture(monkeypatch, lambda request: httpx.Response(200, content=b"ok"))
+        assert sources.fetch_http("https://docs.example:8443/d?q=1") == b"ok"
+        assert str(sent[0].url) == "https://93.184.216.34:8443/d?q=1"
+        assert sent[0].headers["host"] == "docs.example:8443"
+        assert sent[0].extensions["sni_hostname"] == "docs.example"  # TLS verifies this name
+
+    def test_each_redirect_hop_is_pinned(self, monkeypatch):
+        ips = {"a.example": "93.184.216.34", "b.example": "2606:2800:220:1::1"}
+        monkeypatch.setattr(
+            sources.socket, "getaddrinfo", lambda host, *a, **kw: [(None, None, None, None, (ips[host], 0))]
+        )
+        replies = [httpx.Response(302, headers={"location": "https://b.example/2"}), httpx.Response(200, content=b"ok")]
+        sent = self._capture(monkeypatch, lambda request: replies.pop(0))
+        sources.fetch_http("https://a.example/1")
+        assert [(r.url.host, r.extensions["sni_hostname"]) for r in sent] == [
+            ("93.184.216.34", "a.example"),
+            ("2606:2800:220:1::1", "b.example"),
+        ]
+
+    def test_falls_back_to_next_validated_address(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["2606:2800:220:1::1", "93.184.216.34"])
+
+        def handler(request):
+            if ":" in request.url.host:
+                raise httpx.ConnectError("no IPv6 route")
+            return httpx.Response(200, content=b"ok")
+
+        sent = self._capture(monkeypatch, handler)
+        assert sources.fetch_http("https://docs.example/d") == b"ok"
+        assert len(sent) == 2
+
+    def test_all_addresses_failing_raises_connect_error(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["93.184.216.34"])
+
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        self._capture(monkeypatch, handler)
+        with pytest.raises(httpx.ConnectError):
+            sources.fetch_http("https://docs.example/d")
+
+    @pytest.mark.parametrize(("bypass", "host"), [(False, "docs.example"), (True, "93.184.216.34")])
+    def test_env_proxy_gets_the_hostname_unless_bypassed(self, monkeypatch, bypass, host):
+        _ssrf_monkey(monkeypatch, ["93.184.216.34"])
+        monkeypatch.setattr(sources, "getproxies", lambda: {"https": "proxy.example:3128"})
+        monkeypatch.setattr(sources, "proxy_bypass", lambda h: bypass)
+        sent = self._capture(monkeypatch, lambda request: httpx.Response(200, content=b"ok"))
+        sources.fetch_http("https://docs.example/d")
+        assert sent[0].url.host == host
+
+    def test_connections_are_not_reused_across_hostnames(self):
+        # The pool is keyed by IP; reuse would skip the TLS check for a second name on that IP.
+        transport = sources._PinnedTransport()
+        assert transport._direct._pool._max_keepalive_connections == 0
 
 
 # --------------------------------------------------------------------------- #

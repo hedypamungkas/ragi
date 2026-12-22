@@ -18,6 +18,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from ragi.errors import LLMInvalidRequestError
+from ragi.export.toolschema import clamp_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import Retriever
@@ -75,10 +76,10 @@ class RagWorkbenchMCPServer:
 
             Returns ranked passages as numbered markdown blocks, each with a
             [Source: <doc_id>] citation and a relevance score. Use to ground answers
-            in the indexed documents.
+            in the indexed documents. top_k is limited to 1-50.
             """
             try:
-                results = await retriever.retrieve(query, top_k=top_k)
+                results = await retriever.retrieve(query, top_k=clamp_top_k(top_k))
             except Exception as exc:  # noqa: BLE001 -- never crash the MCP call
                 _logger.warning("search tool failed: %s", exc)
                 return f"Search failed: {exc}"

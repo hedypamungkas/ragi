@@ -6,10 +6,9 @@ and the Firecrawl site-crawl source (httpx -- no extra).
 
 The SSRF guard and retry constants are inlined from ``koboi.tools.builtin.web`` (the
 upstream source imports them across that boundary). Inlining keeps the lib decoupled
-while preserving the exact posture: ``hostname`` is resolved and every returned IP is
-rejected when ``ipaddress`` flags it as loopback / private / link-local / unspecified /
-multicast / reserved (covers 127.0.0.0/8, 10/8, 172.16/12, 192.168/16, 169.254/16,
-``::1``, ``fc00::/7``, and ``::``).
+and extends it: ``hostname`` is resolved and every returned IP must be globally routable.
+``RAGI_SSRF_ALLOW`` lets an operator trust specific internal hosts or networks, but never
+link-local or cloud metadata addresses.
 
 CWE-400 / GHSA-qf8c-xp5r-p869 defense: bodies are read via a streaming request with a
 hard ``max_bytes`` bound -- an oversized document is rejected up front by the
@@ -28,6 +27,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import getproxies, proxy_bypass
 
 import httpx  # hard dependency (pyproject)
 
@@ -41,6 +41,9 @@ MAX_TIMEOUT = 30
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 _MAX_REDIRECTS = 5
+# The only caller-supplied headers that may follow a redirect to another origin. An allowlist,
+# because credentials also travel in custom headers (X-Api-Key, PRIVATE-TOKEN, ...).
+_CROSS_ORIGIN_SAFE_HEADERS = frozenset({"accept", "accept-language", "user-agent"})
 # Default hard cap (50 MB) for a single remote document when no ``max_bytes`` is
 # threaded in from the loader. Defends against buffer-before-limit DoS; the registry
 # passes the configured ``max_document_size_mb`` which overrides this for RAG ingestion.
@@ -55,18 +58,72 @@ _SECRET_KEYS = frozenset({"access_key_id", "secret_access_key", "headers", "toke
 # ---------------------------------------------------------------------------
 
 
-def _check_url_ssrf(url: str) -> None:
+# Operator opt-in for trusted internal sources: comma-separated hostnames, IPs or CIDRs. An
+# environment variable, so whoever supplies the document list cannot grant it to themselves.
+_SSRF_ALLOW_ENV = "RAGI_SSRF_ALLOW"
+
+# Cloud metadata / platform endpoints outside link-local. Never reachable, even with the opt-in.
+_METADATA_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "100.100.100.200/32",  # Alibaba Cloud
+        "168.63.129.16/32",  # Azure platform endpoint (globally routable range)
+        "192.0.0.0/24",  # IETF protocol assignments; used for metadata by some clouds
+        "fd00:ec2::/32",  # AWS (IMDS and other instance-local services)
+        "fd20:ce::254/128",  # Google Cloud
+    )
+)
+
+
+def _ssrf_opt_in() -> tuple[set[str], list]:
+    """Parse ``RAGI_SSRF_ALLOW`` into (hostnames, networks). Raises ValueError if malformed."""
+    hosts: set[str] = set()
+    networks = []
+    for item in os.getenv(_SSRF_ALLOW_ENV, "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as exc:
+            if "/" in item:
+                raise ValueError(f"invalid network {item!r} in {_SSRF_ALLOW_ENV}") from exc
+            hosts.add(item.lower().rstrip("."))
+    return hosts, networks
+
+
+def _is_allowed_address(address: str, hostname: str) -> bool:
+    """True for globally routable addresses, and for internal ones the operator opted in."""
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:a.b.c.d connects to a.b.c.d
+    forms = [ip, getattr(ip, "sixtofour", None) or ip]  # 6to4: check the wrapped IPv4 as well
+    for form in forms:
+        if form.is_link_local or form.is_multicast or form.is_unspecified:
+            return False
+        if any(form in net for net in _METADATA_NETWORKS):
+            return False
+    if all(form.is_global and not form.is_reserved for form in forms):
+        return True
+    hosts, networks = _ssrf_opt_in()
+    return hostname.lower().rstrip(".") in hosts or any(ip in net for net in networks)
+
+
+def _check_url_ssrf(url: str) -> list[str]:
     """Parse URL, resolve hostname, verify it does not point to a private network.
 
-    Pure stdlib (~40 LOC). Resolves the hostname via ``socket.getaddrinfo`` and rejects
-    any returned IP whose ``ipaddress`` properties mark it as loopback, private,
-    link-local, unspecified (``::`` / ``0.0.0.0``), multicast, or reserved. That covers
-    127.0.0.0/8, 10/8, 172.16/12, 192.168/16, 169.254/16, ``::1``, and ULA ``fc00::/7``.
+    Returns the validated addresses. Connect to one of these, never to the hostname: a second
+    lookup may answer differently (DNS rebinding). :class:`_PinnedTransport` does that.
+
+    Rejects the URL if any resolved address is not globally routable (loopback, private, shared
+    100.64.0.0/10, link-local, reserved, ...), unless ``RAGI_SSRF_ALLOW`` lists its host or
+    network. Link-local and cloud metadata addresses are always rejected.
     """
     parsed = urlparse(url)
     hostname = parsed.hostname
     if not hostname:
         raise ValueError("invalid URL -- hostname not found")
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme {parsed.scheme!r} -- only http and https are allowed")
     try:
         addrs = socket.getaddrinfo(hostname, None)
     except OSError as exc:  # gaierror / DNS failure -> treat as SSRF rejection
@@ -74,16 +131,58 @@ def _check_url_ssrf(url: str) -> None:
     if not addrs:
         raise ValueError(f"DNS resolution returned no addresses for '{hostname}'")
     for _, _, _, _, sa in addrs:
-        ip = ipaddress.ip_address(sa[0])
-        if (
-            ip.is_loopback
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_unspecified
-            or ip.is_multicast
-            or ip.is_reserved
-        ):
+        if not _is_allowed_address(str(sa[0]), hostname):
             raise ValueError("URL points to unauthorized internal IP address")
+    return list(dict.fromkeys(str(sa[0]) for _, _, _, _, sa in addrs))
+
+
+def _env_proxy(url: httpx.URL) -> str | None:
+    """The environment proxy for ``url``, or None for a direct connection."""
+    proxies = getproxies()
+    proxy = proxies.get(url.scheme) or proxies.get("all")
+    if not proxy or proxy_bypass(url.host):
+        return None
+    return proxy if "://" in proxy else f"http://{proxy}"
+
+
+class _PinnedTransport(httpx.BaseTransport):
+    """Resolve, validate and connect in one step, so DNS cannot change in between.
+
+    The request goes to a validated IP; the original hostname stays in the ``Host`` header and is
+    the name TLS verifies. Behind an environment proxy the proxy resolves the name itself, so
+    pinning cannot apply: the hostname is passed on, and the proxy must block internal targets.
+    """
+
+    def __init__(self) -> None:
+        # No keep-alive: the pool is keyed by IP, so a second hostname on the same IP would
+        # otherwise reuse a TLS session that was verified for the first one.
+        self._direct = httpx.HTTPTransport(limits=httpx.Limits(max_keepalive_connections=0))
+        self._proxied: dict[str, httpx.HTTPTransport] = {}
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        proxy = _env_proxy(request.url)
+        if proxy:
+            if proxy not in self._proxied:
+                self._proxied[proxy] = httpx.HTTPTransport(proxy=httpx.Proxy(proxy))
+            return self._proxied[proxy].handle_request(request)
+        error: httpx.HTTPError | None = None
+        for ip in _check_url_ssrf(str(request.url)):
+            pinned = httpx.Request(
+                request.method,
+                request.url.copy_with(host=ip),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": request.url.raw_host.decode("ascii")},
+            )
+            try:
+                return self._direct.handle_request(pinned)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                error = exc  # e.g. no IPv6 route -> try the next validated address
+        raise error  # type: ignore[misc]  # _check_url_ssrf never returns an empty list
+
+    def close(self) -> None:
+        for transport in (self._direct, *self._proxied.values()):
+            transport.close()
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +216,22 @@ def _close_stream(stream_ctx: object) -> None:
         stream_ctx.__exit__(None, None, None)  # type: ignore[attr-defined]
 
 
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    return url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme)
+
+
+def _headers_for_redirect(headers: dict | None, current: httpx.URL, target: httpx.URL) -> dict | None:
+    """Drop caller headers (they may hold credentials) when a redirect leaves the origin.
+
+    A plain HTTP -> HTTPS upgrade of the same host on default ports keeps them, as httpx does.
+    """
+    source, dest = _origin(current), _origin(target)
+    is_https_upgrade = source == ("http", current.host, 80) and dest == ("https", current.host, 443)
+    if not headers or source == dest or is_https_upgrade:
+        return headers
+    return {k: v for k, v in headers.items() if k.lower() in _CROSS_ORIGIN_SAFE_HEADERS}
+
+
 def fetch_http(
     url: str,
     *,
@@ -126,7 +241,10 @@ def fetch_http(
 ) -> bytes:
     """Fetch a single HTTP(S) document. Raises on failure.
 
-    SSRF-checked on EVERY redirect hop (``follow_redirects=False`` + manual loop).
+    SSRF-checked on EVERY redirect hop (``follow_redirects=False`` + manual loop), and each
+    connection goes to the address that was validated (:class:`_PinnedTransport`).
+    Caller ``headers`` are dropped once a redirect leaves the origin (see
+    ``_headers_for_redirect``), so credentials never reach another host.
     Retries on transient failures (``RETRYABLE_STATUS`` + transport errors).
 
     The body is read via a STREAMING request with a hard ``max_bytes`` bound, so an
@@ -137,7 +255,7 @@ def fetch_http(
     if max_bytes is None:
         max_bytes = _DEFAULT_MAX_DOC_BYTES
     timeout_s = max(1, min(int(timeout or MAX_TIMEOUT), MAX_TIMEOUT))
-    with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+    with httpx.Client(timeout=timeout_s, follow_redirects=False, transport=_PinnedTransport()) as client:
         current_url = url
         resp = None
         stream_ctx = None
@@ -169,7 +287,9 @@ def fetch_http(
                     resp = None
                     if not loc:
                         raise RuntimeError(f"HTTP {redir_status} from {current_url} had no Location header")
-                    current_url = str(httpx.URL(current_url).join(loc))
+                    next_url = httpx.URL(current_url).join(loc)
+                    headers = _headers_for_redirect(headers, httpx.URL(current_url), next_url)
+                    current_url = str(next_url)
                     continue
                 resp.raise_for_status()
                 # Content-Length pre-check: reject before consuming the body.

@@ -12,6 +12,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from ragi.export.toolschema import clamp_top_k
+
 if TYPE_CHECKING:
     from ragi.protocols import Retriever
 
@@ -38,7 +40,7 @@ def _run_sync(coro):
 
 
 async def dispatch_search_async(retriever: Retriever, query: str, top_k: int = 5, filter: dict | None = None) -> str:
-    results = await retriever.retrieve(query, top_k=top_k, metadata_filter=filter)
+    results = await retriever.retrieve(query, top_k=clamp_top_k(top_k), metadata_filter=filter)
     return format_search_result(results)
 
 

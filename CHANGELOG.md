@@ -16,6 +16,34 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `ragi-toolkit[mcp]` now requires `mcp>=1.0,<2`. mcp 2.x removed `mcp.server.fastmcp`, so a fresh
   install could not start `ragi serve` (#9). An incompatible SDK is now reported as such instead of
   as missing.
+- The MCP `search` tool and the OpenAI/Anthropic adapters now limit `top_k` to 1-50, the range the
+  tool schema already advertised. Negative or huge values used to return most of the corpus (#14).
+- The Chroma vector store now connects to the server URL in `vectorstore.path`. It used to ignore the
+  URL and always connect to `localhost:8000`, so **documents indexed with a server URL may be in a
+  Chroma server that was running on that machine, not in the one you configured**. If nothing was
+  listening there, indexing failed instead. To check, run this on the machine that ran ragi, with your
+  collection name (default `ragi`):
+  `python -c "import chromadb; print(chromadb.HttpClient().get_collection('ragi').count())"`.
+  Then index again to fill the configured server; ragi does not move or delete the old data.
+  A URL without a port now means 80 or 443, so add `:8000` if your server uses Chroma's default.
+  Invalid server URLs are rejected.
+- `on_the_fly` augmentation no longer wraps its own output when it runs more than once in a turn.
+  Repeated calls nested the context, searched with the augmented text and grew the cache without
+  limit (#11).
+
+### Security
+- HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
+  Only `Accept`, `Accept-Language` and `User-Agent` are kept. A source that needs credentials on
+  the redirect target must now be configured with that target's URL.
+- HTTP document sources connect to the IP address the SSRF guard validated, so a DNS answer that
+  changes between the check and the connection can no longer reach internal services (#12). URLs
+  other than `http`/`https` are rejected. Behind an `HTTP(S)_PROXY` the proxy resolves the name, so
+  the proxy must block internal targets.
+- **Behaviour change:** the SSRF guard now rejects every address that is not globally routable,
+  including the shared range 100.64.0.0/10 that some VPNs and clouds use, plus known cloud metadata
+  addresses. To keep fetching from a trusted internal server, set the new `RAGI_SSRF_ALLOW`
+  environment variable (see `.github/SECURITY.md`). It also permits private ranges that were
+  always blocked before, but never link-local or metadata addresses.
 
 ### Changed
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.
