@@ -41,31 +41,74 @@ From source (contributors):
 pip install -e ".[dev,parsers]"           # editable + tests + linters
 ```
 
-## Quickstart (v0.1 closed loop — no API key)
+## Quickstart (closed loop, no API key)
 
+After `pip install ragi-toolkit`, in an empty directory:
+
+<!-- quickstart: executed by tests/integration/test_readme.py -->
 ```bash
-# 1. build the MS MARCO golden corpus (HF-cached after first run; license-light)
-python scripts/build_ir_corpus.py
+# 1. define two stacks
+cat > keyword.yaml <<'YAML'
+chunker: paragraph
+retriever: keyword
+documents:
+  - path: my_docs
+YAML
+cat > bm25.yaml <<'YAML'
+chunker: paragraph
+retriever: bm25
+documents:
+  - path: my_docs
+YAML
 
-# 2. measure a BM25 stack (retrieval-only eval, deterministic, zero cost)
-ragi eval configs/bm25_baseline.yaml --dataset msmarco --n 120
+# 2. smoke-test on the built-in 5-query corpus
+ragi eval bm25.yaml
 
-# 3. A/B compare two stacks with a paired bootstrap CI on the difference
-ragi compare configs/bm25.yaml configs/bm25_stopwords.yaml --metric recall@10
+# 3. add your own documents and golden queries
+mkdir -p my_docs
+echo "Refunds are accepted within 30 days of purchase." > my_docs/refunds.txt
+echo "Standard shipping takes five business days." > my_docs/shipping.txt
+cat > golden.json <<'JSON'
+{"name": "my-docs", "corpus_dir": "my_docs", "qrels": [
+  {"query": "how long do refunds take to expire", "gold_needles": ["within 30 days"]},
+  {"query": "when will my shipping arrive", "gold_needles": ["five business days"]}
+]}
+JSON
+
+# 4. measure, then A/B compare with a paired bootstrap CI on the difference
+ragi eval bm25.yaml --dataset byo --qrels golden.json
+ragi compare keyword.yaml bm25.yaml --dataset byo --qrels golden.json --metric recall@10
 ```
 
-As a library:
+A gold needle is a short snippet that a relevant chunk must contain. The rubric needs at least 120
+queries before it can pass. The corpus is `--corpus DIR` if given, else the dataset's `corpus_dir`,
+else the config's `documents`.
+
+As a library, with the same `my_docs`:
 
 ```python
+import asyncio
 import ragi
+
 ragi.register_builtins()
 retriever = ragi.build_pipeline({
-    "enabled": True,
     "chunker": "paragraph",
     "retriever": "bm25",
-    "documents": [{"path": "data/ir_corpus"}],
+    "documents": [{"path": "my_docs"}],
 })
-results = await retriever.retrieve("what is photosynthesis?", top_k=5)
+results = asyncio.run(retriever.retrieve("how do refunds work", top_k=5))
+print(results[0].chunk.content)
+```
+
+### Reproduce the MS MARCO baseline
+
+This needs a source checkout, because the golden set is built locally:
+
+```bash
+pip install -e ".[eval]"
+python scripts/build_ir_corpus.py      # downloads once, then HF-cached
+ragi eval configs/bm25_baseline.yaml --dataset msmarco -n 120
+ragi compare configs/bm25_baseline.yaml configs/bm25_stopwords.yaml --dataset msmarco --metric recall@10
 ```
 
 ## Status

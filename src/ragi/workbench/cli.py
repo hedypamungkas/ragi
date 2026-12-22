@@ -25,8 +25,9 @@ def _prepare_corpus(config: dict, dataset) -> tuple[dict, str | None]:
     """Return (config_with_documents, synthetic_tmp_dir|None).
 
     For the synthetic dataset, materialize the inline corpus to a temp dir so the standard
-    ``build_pipeline`` path indexes it uniformly (doc_id == gold_doc). Real datasets keep
-    their own ``documents``/``corpus_dir``.
+    ``build_pipeline`` path indexes it uniformly (doc_id == gold_doc). For real datasets the
+    corpus is ``--corpus``, else the dataset's own ``corpus_dir``, else the config's
+    ``documents``: qrels are only meaningful against the corpus they were written for.
     """
     if dataset.name == "synthetic":
         from ragi.eval.datasets import SYNTHETIC_CORPUS
@@ -37,7 +38,27 @@ def _prepare_corpus(config: dict, dataset) -> tuple[dict, str | None]:
         cfg = dict(config)
         cfg["documents"] = [{"path": tmp}]
         return cfg, tmp
+    if dataset.corpus_dir:
+        if Path(dataset.corpus_dir).is_dir():
+            print(f"corpus: {dataset.corpus_dir}", file=sys.stderr)
+            return {**config, "documents": [{"path": dataset.corpus_dir}]}, None
+        print(
+            f"WARNING: dataset corpus_dir {dataset.corpus_dir!r} not found; using the config's documents",
+            file=sys.stderr,
+        )
     return config, None
+
+
+def _resolve_dataset(args: argparse.Namespace):
+    """Resolve ``--dataset`` / ``--qrels`` / ``--corpus``, rejecting a ``--corpus`` we cannot use."""
+    from ragi.eval.datasets import resolve_dataset
+
+    if args.corpus:
+        if args.dataset.lower() == "synthetic":
+            raise SystemExit("ERROR: --corpus needs a real dataset; pass --dataset byo --qrels PATH")
+        if not Path(args.corpus).is_dir():
+            raise SystemExit(f"ERROR: --corpus {args.corpus!r} is not a directory")
+    return resolve_dataset(args.dataset, qrels_path=args.qrels, corpus_dir=args.corpus)
 
 
 def _build_retriever(config: dict, dataset):
@@ -84,11 +105,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
-    from ragi.eval.datasets import resolve_dataset
     from ragi.eval.runner import StandaloneEvalRunner, format_report
 
     config = load_config(args.config)
-    dataset = resolve_dataset(args.dataset, qrels_path=args.qrels, corpus_dir=args.corpus)
+    dataset = _resolve_dataset(args)
     retriever = _build_retriever(config, dataset)
     metric_names = [
         m for m in (args.metrics.split(",") if args.metrics else "recall,mrr,ndcg,precision,hit".split(","))
@@ -124,9 +144,8 @@ async def _run_end_to_end(retriever, dataset, args, metric_names):
 
 def cmd_compare(args: argparse.Namespace) -> int:
     from ragi.eval.compare import compare, format_comparison
-    from ragi.eval.datasets import resolve_dataset
 
-    dataset = resolve_dataset(args.dataset, qrels_path=args.qrels, corpus_dir=args.corpus)
+    dataset = _resolve_dataset(args)
     retriever_a = _build_retriever(load_config(args.config_a), dataset)
     retriever_b = _build_retriever(load_config(args.config_b), dataset)
     metric, k = _resolve_metric(args.metric)
@@ -175,9 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("eval", help="measure a stack (Mode A, no API key)")
     p_eval.add_argument("config", help="path to pipeline YAML")
-    p_eval.add_argument("--dataset", default="synthetic", help="synthetic | msmarco | byo | csv")
+    p_eval.add_argument("--dataset", default="synthetic", help="synthetic | msmarco | tydi-id | byo | csv")
     p_eval.add_argument("--qrels", default=None, help="qrels path (for byo/csv/msmarco override)")
-    p_eval.add_argument("--corpus", default=None, help="corpus dir override")
+    p_eval.add_argument("--corpus", default=None, help="corpus dir (overrides the dataset's and the config's)")
     p_eval.add_argument("-n", type=int, default=None, help="subsample N qrels")
     p_eval.add_argument("-k", type=int, default=10, help="top_k for retrieval")
     p_eval.add_argument("--metrics", default=None, help="comma list: recall,mrr,ndcg,precision,hit")
@@ -197,7 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("config_b")
     p_cmp.add_argument("--dataset", default="synthetic")
     p_cmp.add_argument("--qrels", default=None)
-    p_cmp.add_argument("--corpus", default=None)
+    p_cmp.add_argument("--corpus", default=None, help="corpus dir for both stacks")
     p_cmp.add_argument("--metric", default="recall@10", help="e.g. recall@10, ndcg@10, mrr@10")
     p_cmp.add_argument("-n", type=int, default=None)
     p_cmp.set_defaults(func=cmd_compare)

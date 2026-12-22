@@ -37,6 +37,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   of one request per chunk. `OpenAIEmbeddingClient.embed_batch` applies the same limits.
 - A query vector whose dimension differs from the corpus falls back to keyword retrieval with a
   warning; it used to be truncated and scored.
+- **`--corpus` and a dataset's `corpus_dir` are honoured** by `ragi eval` / `ragi compare`; both were
+  ignored. Precedence: `--corpus`, then the dataset's `corpus_dir` if it exists, then the config's
+  `documents`. **`--dataset tydi-id` with an MS MARCO config now searches the TyDi corpus.**
+- README quickstart works from a plain `pip install` and is executed in CI. Selecting `msmarco` or
+  `tydi-id` before building it now explains how to build it.
 
 ### Security
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
