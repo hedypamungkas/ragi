@@ -10,6 +10,7 @@ from ragi.eval.faithfulness import FaithfulnessScorer
 from ragi.eval.generation_scorers import AbstentionScorer, AnswerCorrectnessScorer
 from ragi.eval.mock_chat import MockChatClient
 from ragi.eval.runner import EndToEndEvalRunner
+from ragi.eval.scorers import CitationScorer
 from ragi.retrieval.retriever import BM25Retriever
 
 
@@ -59,3 +60,13 @@ async def test_end_to_end_faithfulness_high_when_grounded():
 def test_end_to_end_requires_chat_client():
     with pytest.raises(ValueError, match="chat_client"):
         EndToEndEvalRunner(None, [])
+
+
+async def test_named_citations_resolve():
+    """Issue #13: the prompt shows ``[Source: x]``, so scoring must know the sources."""
+    chat = MockChatClient(default="ATP comes from the mitochondrion [1] [Source: doc_mitochondria].")
+    dataset = synthetic_fixture()
+    dataset.qrels = dataset.qrels[:1]
+    runner = EndToEndEvalRunner(chat, [CitationScorer()])
+    report = await runner.run(BM25Retriever(chunks=synthetic_chunks()), dataset)
+    assert report.aggregate["citation_precision"].mean == 1.0

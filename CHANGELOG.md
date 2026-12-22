@@ -25,6 +25,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
 - `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
 - `custom_modules:` in a config is loaded, as documented.
+- **nDCG counts every gold needle.** The ideal ranking used only the relevant chunks that were
+  retrieved, so finding 1 of 2 gold items could score `1.0`. Multi-needle scores will drop; a
+  duplicate passage no longer lowers a perfect single-needle score. Repeated needles count once.
+- `[Source: ...]` citations resolve in Mode B; `citation_precision` scored them as wrong (#13).
+- A one-query `ragi compare` reports a CI of [-1, 1] instead of [0, 1], which could exclude the
+  measured difference; synthetic runs no longer leave temp directories behind (#17).
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed

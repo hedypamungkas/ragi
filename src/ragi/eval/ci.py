@@ -32,20 +32,23 @@ def bootstrap_ci(
     confidence: float = 0.95,
     n_boot: int = 2000,
     seed: int = 42,
+    bounds: tuple[float, float] = (0.0, 1.0),
 ) -> CIResult:
     """Percentile bootstrap CI over ``scores``.
 
     Resamples with replacement ``n_boot`` times, computes the mean of each resample,
-    and takes the percentile bounds. Deterministic given ``seed``.
+    and takes the percentile bounds. Deterministic given ``seed``. ``bounds`` is the range a score
+    can take; it is the interval reported for a single observation.
     """
     n = len(scores)
     if n == 0:
         return CIResult(0.0, 0.0, 0.0, 0.0, 0)
     if n == 1:
-        # One observation of a [0,1] variable carries ~no information about the spread:
+        # One observation carries ~no information about the spread:
         # the honest conservative 95% CI is full-width. This makes any CI-lower-bound
         # gate FAIL at N=1 (you cannot pass on a single sample) and forces growing N.
-        return CIResult(float(scores[0]), 0.0, 1.0, 0.5, 1)
+        low, high = bounds
+        return CIResult(float(scores[0]), low, high, (high - low) / 2.0, 1)
 
     rng = random.Random(seed)  # nosec B311 - bootstrap resampling, not cryptographic
     means: list[float] = []

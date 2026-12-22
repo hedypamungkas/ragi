@@ -15,16 +15,19 @@ import argparse
 import asyncio
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import ragi
 from ragi.workbench.config import load_config
 
 
-def _prepare_corpus(config: dict, dataset) -> tuple[dict, str | None]:
-    """Return (config_with_documents, synthetic_tmp_dir|None).
+@contextmanager
+def _corpus_config(config: dict, dataset) -> Iterator[dict]:
+    """Yield ``config`` with ``documents`` pointing at the corpus to search.
 
-    For the synthetic dataset, materialize the inline corpus to a temp dir so the standard
+    The synthetic corpus is written to a temp dir (removed on exit) so the standard
     ``build_pipeline`` path indexes it uniformly (doc_id == gold_doc). For real datasets the
     corpus is ``--corpus``, else the dataset's own ``corpus_dir``, else the config's
     ``documents``: qrels are only meaningful against the corpus they were written for.
@@ -32,21 +35,21 @@ def _prepare_corpus(config: dict, dataset) -> tuple[dict, str | None]:
     if dataset.name == "synthetic":
         from ragi.eval.datasets import SYNTHETIC_CORPUS
 
-        tmp = tempfile.mkdtemp(prefix="ragi_synth_")
-        for doc_id, content in SYNTHETIC_CORPUS:
-            (Path(tmp) / f"{doc_id}.txt").write_text(content + "\n", encoding="utf-8")
-        cfg = dict(config)
-        cfg["documents"] = [{"path": tmp}]
-        return cfg, tmp
+        with tempfile.TemporaryDirectory(prefix="ragi_synth_") as tmp:
+            for doc_id, content in SYNTHETIC_CORPUS:
+                (Path(tmp) / f"{doc_id}.txt").write_text(content + "\n", encoding="utf-8")
+            yield {**config, "documents": [{"path": tmp}]}
+        return
     if dataset.corpus_dir:
         if Path(dataset.corpus_dir).is_dir():
             print(f"corpus: {dataset.corpus_dir}", file=sys.stderr)
-            return {**config, "documents": [{"path": dataset.corpus_dir}]}, None
+            yield {**config, "documents": [{"path": dataset.corpus_dir}]}
+            return
         print(
             f"WARNING: dataset corpus_dir {dataset.corpus_dir!r} not found; using the config's documents",
             file=sys.stderr,
         )
-    return config, None
+    yield config
 
 
 def _resolve_dataset(args: argparse.Namespace):
@@ -63,8 +66,8 @@ def _resolve_dataset(args: argparse.Namespace):
 
 def _build_retriever(config: dict, dataset):
     ragi.register_builtins()
-    cfg, _ = _prepare_corpus(config, dataset)
-    retriever = ragi.build_pipeline(cfg)
+    with _corpus_config(config, dataset) as cfg:  # documents are read during the build
+        retriever = ragi.build_pipeline(cfg)
     if retriever is None:
         raise SystemExit(
             "ERROR: pipeline produced no retriever (disabled, or no documents loaded at the "

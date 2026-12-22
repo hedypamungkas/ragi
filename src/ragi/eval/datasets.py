@@ -1,9 +1,9 @@
 """ragi/eval/datasets -- golden-set loaders (MS MARCO, BYO, synthetic).
 
 A "golden set" is the retriever-independent contract: a list of ``{query, gold_doc,
-gold_needles, expected_answer}``. A retrieved chunk counts as a "hit" if ``gold_doc``
-is among the retrieved doc_ids OR a ``gold_needles`` substring appears in retrieved
-content (the metric functions use the needle form).
+gold_needles, expected_answer}``. A retrieved chunk counts as a "hit" if a ``gold_needles``
+substring appears in its content (case-insensitive). ``gold_doc`` records where the answer
+came from; no built-in metric reads it.
 
 The MS MARCO loader reads the qrels JSON produced by ``scripts/build_ir_corpus.py``
 (HF ``microsoft/ms_marco``; passage TEXT stays gitignored -- only the license-light qrels

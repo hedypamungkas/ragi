@@ -141,3 +141,24 @@ class TestCorpusSelection:
 def test_unbuilt_dataset_explains_how_to_build_it(dataset, tmp_path, capsys):
     assert main(["eval", BM25, "--dataset", dataset, "--qrels", str(tmp_path / "none.json")]) == 1
     assert "python scripts/build_" in capsys.readouterr().err
+
+
+def test_synthetic_runs_leave_no_temp_dirs(monkeypatch, tmp_path):
+    """Issue #17."""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    assert main(["compare", KEYWORD, BM25]) == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_single_query_compare_reports_an_interval_containing_the_delta(tmp_path, capsys):
+    """Issue #17: BM25 without stopwords finds the passage, an over-filtered stack does not."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.txt").write_text("alpha needle", encoding="utf-8")
+    qrels = tmp_path / "q.json"
+    data = {"corpus_dir": str(tmp_path / "docs"), "qrels": [{"query": "alpha", "gold_needles": ["needle"]}]}
+    qrels.write_text(json.dumps(data), encoding="utf-8")
+    worse = tmp_path / "worse.yaml"
+    worse.write_text("retriever: bm25\nstopwords: [alpha]\n", encoding="utf-8")
+    assert main(["compare", BM25, str(worse), "--dataset", "byo", "--qrels", str(qrels)]) == 0
+    out = capsys.readouterr().out
+    assert "= -1.000  95% CI [-1.000, +1.000]" in out and "not significant" in out

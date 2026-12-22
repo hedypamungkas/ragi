@@ -53,7 +53,7 @@ async def compare(
 
     mean_a = sum(values_a) / len(values_a) if values_a else 0.0
     mean_b = sum(values_b) / len(values_b) if values_b else 0.0
-    ci = bootstrap_ci(deltas, seed=seed, n_boot=n_boot)
+    ci = bootstrap_ci(deltas, seed=seed, n_boot=n_boot, bounds=(-1.0, 1.0))
     significant = ci.lower > 0 or ci.upper < 0
     return ComparisonReport(
         metric=metric,

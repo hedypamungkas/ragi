@@ -175,14 +175,18 @@ _RAG_GENERATION_PROMPT = (
 )
 
 
+def _source(result) -> str:
+    """The name a ``[Source: ...]`` marker uses, in the prompt and when scoring citations."""
+    return result.chunk.metadata.get("source", result.chunk.doc_id)
+
+
 def _format_context(results: list) -> str:
     """Render retrieved results as a cited context block for the generation prompt."""
     if not results:
         return "(no context retrieved)"
     blocks: list[str] = []
     for i, r in enumerate(results, 1):
-        source = r.chunk.metadata.get("source", r.chunk.doc_id)
-        blocks.append(f"[{i}] [Source: {source}]\n{r.chunk.content}")
+        blocks.append(f"[{i}] [Source: {_source(r)}]\n{r.chunk.content}")
     return "\n\n".join(blocks)
 
 
@@ -236,7 +240,7 @@ class EndToEndEvalRunner:
             results = await retriever.retrieve(qrel.query, top_k=self.k)
             retrieved_contents = [r.chunk.content for r in results]
             doc_ids = [r.chunk.doc_id for r in results]
-            ctx_dicts = [{"content": c, "doc_id": d} for c, d in zip(retrieved_contents, doc_ids, strict=True)]
+            ctx_dicts = [{"content": r.chunk.content, "doc_id": r.chunk.doc_id, "source": _source(r)} for r in results]
             context_str = _format_context(results)
             scores: list[EvalScore] = []
 

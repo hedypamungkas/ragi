@@ -89,6 +89,10 @@ jobs:
       - run: python -c "from mcp.server.fastmcp import FastMCP"
       - name: MCP server round-trip (real client, stdio)
         run: pytest --no-cov -v tests/integration/test_mcp_server.py
+      # Test-only, for the metric cross-check. Kept out of [dev]: its dependencies have open
+      # advisories, which would fail pip-audit in the security job.
+      - run: python -m pip install "ranx==0.3.21"
+      - run: python -c "import ranx"
       - run: pytest
 
   # Audits every extra users can install. The security job covers only [dev].
