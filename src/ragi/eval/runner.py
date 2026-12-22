@@ -28,6 +28,7 @@ from ragi.eval.types import (
     EvalReport,
     EvalScore,
     GoldenDataset,
+    GoldenQrel,
     MetricSummary,
 )
 
@@ -65,7 +66,7 @@ class StandaloneEvalRunner:
         if n is not None and 0 < n < len(qrels):
             qrels = random.Random(self.seed).sample(qrels, n)  # nosec B311 - seeded eval subsampling, reproducible not cryptographic
 
-        per_metric: dict[str, list[float]] = {f"retrieval_{m}": [] for m in self.metrics}
+        per_metric: dict[str, list[EvalScore]] = {f"retrieval_{m}": [] for m in self.metrics}
         per_case: list[CaseResult] = []
 
         for qrel in qrels:
@@ -74,22 +75,12 @@ class StandaloneEvalRunner:
             doc_ids = [r.chunk.doc_id for r in results]
             scores: list[EvalScore] = []
             for metric in self.metrics:
-                value = compute_ranking_metric(metric, retrieved_contents, qrel.gold_needles, self.k)
-                name = f"retrieval_{metric}"
-                per_metric[name].append(value)
-                scores.append(EvalScore(name, round(value, 3), f"{metric}@{self.k}={value:.3f}"))
+                s = _score_retrieval(metric, retrieved_contents, qrel, self.k)
+                per_metric[s.name].append(s)
+                scores.append(s)
             per_case.append(CaseResult(query=qrel.query, retrieved_doc_ids=doc_ids, scores=scores))
 
-        aggregate: dict[str, MetricSummary] = {}
-        for name, values in per_metric.items():
-            ci = bootstrap_ci(values, seed=self.seed)
-            aggregate[name] = MetricSummary(
-                mean=round(ci.mean, 3),
-                ci_low=round(ci.lower, 3),
-                ci_high=round(ci.upper, 3),
-                n=len(values),
-            )
-
+        aggregate = _summarize(per_metric, self.seed)
         rubric = evaluate_rubric(aggregate, n=len(qrels))
         config_hash = _fingerprint(retriever, dataset, self.metrics, self.k, len(qrels))
         return EvalReport(
@@ -101,6 +92,35 @@ class StandaloneEvalRunner:
             rubric=rubric,
             config_hash=config_hash,
         )
+
+
+def _score_retrieval(metric: str, retrieved: list[str], qrel: GoldenQrel, k: int) -> EvalScore:
+    """Score one IR metric; a qrel without gold needles is NA (out of scope) or an error."""
+    name = f"retrieval_{metric}"
+    if not any(qrel.gold_needles):
+        if qrel.out_of_scope:
+            return EvalScore.na(name, "out-of-scope query has no gold passage")
+        return EvalScore.error(name, "in-scope qrel has no gold_needles")
+    value = compute_ranking_metric(metric, retrieved, qrel.gold_needles, k)
+    return EvalScore(name, value, f"{metric}@{k}={value:.3f}")
+
+
+def _summarize(per_metric: dict[str, list[EvalScore]], seed: int) -> dict[str, MetricSummary]:
+    """Bootstrap each metric over its scored cases; count NA/error cases instead of averaging them."""
+    aggregate: dict[str, MetricSummary] = {}
+    for name, scores in per_metric.items():
+        values = [s.value for s in scores if s.value is not None]
+        n_error = sum(1 for s in scores if s.status == "error")
+        ci = bootstrap_ci(values, seed=seed)
+        aggregate[name] = MetricSummary(
+            mean=round(ci.mean, 3),
+            ci_low=round(ci.lower, 3),
+            ci_high=round(ci.upper, 3),
+            n=len(values),
+            n_na=len(scores) - len(values) - n_error,
+            n_error=n_error,
+        )
+    return aggregate
 
 
 def _fingerprint(retriever: Retriever, dataset: GoldenDataset, metrics: list[str], k: int, n: int) -> str:
@@ -128,7 +148,11 @@ def format_report(report: EvalReport, *, show_cases: int = 0) -> str:
         "-" * 56,
     ]
     for name, s in report.aggregate.items():
-        lines.append(f"{name:<22} {s.mean:>7.3f} [{s.ci_low:.3f}, {s.ci_high:.3f}] {s.n:>4}")
+        excluded = f"  ({s.n_na} NA, {s.n_error} error excluded)" if s.n_na or s.n_error else ""
+        if s.n == 0:
+            lines.append(f"{name:<22} {'n/a':>7} {'-':>20} {s.n:>4}{excluded}")
+            continue
+        lines.append(f"{name:<22} {s.mean:>7.3f} [{s.ci_low:.3f}, {s.ci_high:.3f}] {s.n:>4}{excluded}")
     lines.append("")
     lines.append(format_rubric(report.rubric))
     if show_cases:
@@ -203,7 +227,7 @@ class EndToEndEvalRunner:
         if n is not None and 0 < n < len(qrels):
             qrels = random.Random(self.seed).sample(qrels, n)  # nosec B311 - seeded eval subsampling, reproducible not cryptographic
 
-        per_metric: dict[str, list[float]] = {f"retrieval_{m}": [] for m in self.metrics}
+        per_metric: dict[str, list[EvalScore]] = {f"retrieval_{m}": [] for m in self.metrics}
         for sc in self.scorers:
             per_metric.setdefault(sc.name, [])
         per_case: list[CaseResult] = []
@@ -217,10 +241,9 @@ class EndToEndEvalRunner:
             scores: list[EvalScore] = []
 
             for metric in self.metrics:
-                value = compute_ranking_metric(metric, retrieved_contents, qrel.gold_needles, self.k)
-                name = f"retrieval_{metric}"
-                per_metric[name].append(value)
-                scores.append(EvalScore(name, round(value, 3), f"{metric}@{self.k}={value:.3f}"))
+                s = _score_retrieval(metric, retrieved_contents, qrel, self.k)
+                per_metric[s.name].append(s)
+                scores.append(s)
 
             answer = await self._generate(qrel.query, context_str)
             case = EvalCase(
@@ -231,21 +254,14 @@ class EndToEndEvalRunner:
                 out_of_scope=qrel.out_of_scope,
             )
             for sc in self.scorers:
-                s = await sc.score(case, answer, {"rag_results": ctx_dicts})
-                per_metric[s.name].append(s.value)
+                s = await sc.score(case, answer or "", {"rag_results": ctx_dicts})
+                if answer is None and s.status != "na":  # NA dimensions stay NA without an answer
+                    s = EvalScore.error(sc.name, "generation failed")
+                per_metric[s.name].append(s)
                 scores.append(s)
             per_case.append(CaseResult(query=qrel.query, retrieved_doc_ids=doc_ids, scores=scores))
 
-        aggregate: dict[str, MetricSummary] = {}
-        for name, values in per_metric.items():
-            ci = bootstrap_ci(values, seed=self.seed)
-            aggregate[name] = MetricSummary(
-                mean=round(ci.mean, 3),
-                ci_low=round(ci.lower, 3),
-                ci_high=round(ci.upper, 3),
-                n=len(values),
-            )
-
+        aggregate = _summarize(per_metric, self.seed)
         rubric = evaluate_rubric(aggregate, n=len(qrels))
         config_hash = _fingerprint(
             retriever,
@@ -264,11 +280,12 @@ class EndToEndEvalRunner:
             config_hash=config_hash,
         )
 
-    async def _generate(self, query: str, context_str: str) -> str:
+    async def _generate(self, query: str, context_str: str) -> str | None:
+        """Generate an answer; ``None`` when the call failed (the case is reported as an error)."""
         try:
             return await self._chat.complete(
                 [{"role": "user", "content": self._prompt.format(context=context_str, query=query)}]
             )
-        except Exception as exc:  # noqa: BLE001 -- never crash the eval; score the empty answer
-            _logger.warning("generation failed (scoring empty answer): %s", exc)
-            return ""
+        except Exception as exc:  # noqa: BLE001 -- never crash the eval; report the case as an error
+            _logger.warning("generation failed (case excluded as an error): %s", exc)
+            return None

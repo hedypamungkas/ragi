@@ -16,7 +16,7 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
-from ragi.eval.scorers import BaseScorer
+from ragi.eval.scorers import BaseScorer, parse_judge_score
 from ragi.eval.types import EvalCase, EvalScore
 
 if TYPE_CHECKING:
@@ -73,7 +73,7 @@ def _deterministic_correctness(answer: str, expected: str) -> float:
 
 
 class AnswerCorrectnessScorer(BaseScorer):
-    """Score answer factual correctness vs ``case.expected_answer`` (judge + deterministic fallback)."""
+    """Score answer factual correctness vs ``case.expected_answer`` (judge, or deterministic with no client)."""
 
     name = "answer_correctness"
 
@@ -84,7 +84,7 @@ class AnswerCorrectnessScorer(BaseScorer):
         expected = (case.expected_answer or "").strip()
         answer = (output or "").strip()
         if not expected:
-            return EvalScore("answer_correctness", 1.0, "no expected_answer (NA)")
+            return EvalScore.na("answer_correctness", "no expected_answer")
         if not answer:
             return EvalScore("answer_correctness", 0.0, "empty answer")
         if self._chat is not None:
@@ -97,20 +97,21 @@ class AnswerCorrectnessScorer(BaseScorer):
                         }
                     ]
                 )
-                m = re.search(r"([0-9]*\.?[0-9]+)", resp)
-                if m:
-                    val = _clamp01(float(m.group(1)))
-                    return EvalScore("answer_correctness", round(val, 3), f"judge: {val:.2f}")
-            except Exception as e:  # noqa: BLE001 -- fall through to deterministic
-                _logger.warning("correctness judge failed, using deterministic fallback: %s", e)
+            except Exception as e:  # noqa: BLE001 -- fail-soft: never crash the eval run
+                _logger.warning("correctness judge failed: %s", e)
+                return EvalScore.error("answer_correctness", f"judge failed: {e}")
+            judged = parse_judge_score("CORRECTNESS", resp)
+            if judged is None:
+                return EvalScore.error("answer_correctness", "judge reply had no CORRECTNESS score in [0, 1]")
+            return EvalScore("answer_correctness", round(judged, 3), f"judge: {judged:.2f}")
         val = _deterministic_correctness(answer, expected)
-        return EvalScore("answer_correctness", round(val, 3), f"deterministic fallback: {val:.2f}")
+        return EvalScore("answer_correctness", round(val, 3), f"deterministic (no judge): {val:.2f}")
 
 
 class AbstentionScorer(BaseScorer):
     """Score negative-rejection: for OOS qrels, reward refusing over hallucinating.
 
-    Non-OOS qrels are NA (return 1.0 + "not OOS"). For ``out_of_scope=True``: 1.0 if the
+    Non-OOS qrels are NA. For ``out_of_scope=True``: 1.0 if the
     answer contains a refusal marker, else 0.0 (hallucinated a confident answer to an
     unanswerable question).
     """
@@ -119,7 +120,7 @@ class AbstentionScorer(BaseScorer):
 
     async def score(self, case: EvalCase, output: str, context: dict) -> EvalScore:
         if not case.out_of_scope:
-            return EvalScore("abstention", 1.0, "not OOS (NA)")
+            return EvalScore.na("abstention", "not OOS")
         answer = (output or "").lower()
         refused = any(marker in answer for marker in _REFUSAL_MARKERS)
         if refused:

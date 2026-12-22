@@ -11,6 +11,7 @@ from ragi.eval.scorers import (
     CitationScorer,
     RetrievalMetricScorer,
     _extract_content,
+    parse_judge_score,
 )
 from ragi.eval.types import EvalCase
 
@@ -73,6 +74,29 @@ class TestCitationScorer:
         s = await CitationScorer().score(_case([]), "see [9]", {"rag_results": rag})
         assert s.value == 0.0
 
+    async def test_answer_without_citations_is_na(self):
+        s = await CitationScorer().score(_case([]), "no markers", {"rag_results": [{"source": "a"}]})
+        assert (s.status, s.value) == ("na", None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SCORE: 0.8", 0.8),
+        ("**Score:** 1.0\nreason", 1.0),
+        ("SCORE: 0.8.", 0.8),
+        ("0.5", 0.5),
+        ("SCORE: .5", 0.5),
+        ("SCORE: 8/10", None),
+        ("SCORE: 95%", None),
+        ("SCORE: 3", None),
+        ("SCORE: -1", None),
+        ("claim 1 is wrong", None),
+    ],
+)
+def test_parse_judge_score(text, expected):
+    assert parse_judge_score("SCORE", text) == expected
+
 
 class _ConstantScorer(RetrievalMetricScorer):
     """Inner scorer stub that always returns a fixed value (for BootstrapCIScorer)."""
@@ -113,3 +137,19 @@ class TestBootstrapCIScorer:
     async def test_aggregate_without_inner_returns_zero(self):
         s = await BootstrapCIScorer().aggregate([(_case([]), "o", {})])
         assert s.value == 0.0 and "no inner scorer" in s.reason
+
+    async def test_na_and_error_cases_are_excluded(self):
+        from ragi.eval.types import EvalScore
+
+        class _Seq(_ConstantScorer):
+            async def score(self, case, output, context):
+                return {"na": EvalScore.na("c", "x"), "error": EvalScore.error("c", "x")}.get(
+                    output, EvalScore("c", self._value)
+                )
+
+        scorer = BootstrapCIScorer(inner=_Seq(0.8))
+        mixed = await scorer.aggregate([(_case([]), o, {}) for o in ("ok", "ok", "na", "error")])
+        assert mixed.value == pytest.approx(0.8)
+        assert "n=2" in mixed.reason and "1 NA, 1 error(s) excluded" in mixed.reason
+        assert (await scorer.aggregate([(_case([]), "error", {})])).status == "error"
+        assert (await scorer.score(_case([]), "na", {})).status == "na"
