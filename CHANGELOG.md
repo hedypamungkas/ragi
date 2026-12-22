@@ -9,9 +9,24 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Fixed
+- **Mode B no longer reports false passes.** Scorers returned a perfect `1.0` when they could not
+  measure anything: LLM outage, unparseable judge reply, no reference answer, in-scope query for
+  abstention. Such cases are now `na` or `error`; they are left out of the mean/CI and counted in
+  the report. **Expect lower or `n/a` scores for affected runs.**
 - `ragi-toolkit[mcp]` now requires `mcp>=1.0,<2`. mcp 2.x removed `mcp.server.fastmcp`, so a fresh
   install could not start `ragi serve` (#9). An incompatible SDK is now reported as such instead of
   as missing.
+
+### Changed
+- `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.
+  `MetricSummary` has `n_na` and `n_error`; its `n` counts scored cases only.
+- A rubric dimension FAILS when over 10% of its applicable cases errored, and a run with no
+  applicable dimension no longer passes.
+- Judge replies may be wrapped in a Markdown code fence. Scores must be labelled (or a bare number)
+  and within 0-1: `8/10` is an error instead of being clamped to `1.0`.
+- A failed correctness judge is an error; the token-overlap fallback is used only with no judge.
+- Retrieval metrics are `na` for out-of-scope queries without gold needles (recall counted them as
+  `1.0`) and `error` for in-scope ones. `CitationScorer` is `na` when the answer cites nothing.
 
 ### Internal
 - CI has an `extras` job that installs the optional extras and runs a real MCP client against the

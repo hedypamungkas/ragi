@@ -19,7 +19,7 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
-from ragi.eval.scorers import BaseScorer
+from ragi.eval.scorers import BaseScorer, parse_judge_score
 from ragi.eval.types import EvalCase, EvalScore
 
 if TYPE_CHECKING:
@@ -77,15 +77,21 @@ def _extract_content(item) -> str:
     return str(getattr(item, "content", ""))
 
 
-def _parse_json_list(text: str) -> list[str]:
+_FENCE = re.compile(r"```[a-zA-Z]*\s*(.*?)```", re.DOTALL)
+
+
+def _parse_json_list(text: str) -> list[str] | None:
+    """Parse a JSON array reply, tolerating a Markdown code fence. ``None`` = unparseable.
+
+    ``None`` is distinct from ``[]``: "the judge reply was garbage" is an error, "the judge
+    found no claims" is a valid answer.
+    """
+    fenced = _FENCE.search(text or "")
     try:
-        data = json.loads(text)
+        data = json.loads(fenced.group(1) if fenced else text)
     except (json.JSONDecodeError, TypeError, ValueError):
-        # malformed model JSON -> no claims extractable (fail-soft, empty list downstream)
-        return []
-    if isinstance(data, list):
-        return [str(x) for x in data]
-    return []
+        return None
+    return [str(x) for x in data] if isinstance(data, list) else None
 
 
 class FaithfulnessScorer(BaseScorer):
@@ -102,22 +108,25 @@ class FaithfulnessScorer(BaseScorer):
         rag = context.get("rag_results") or []
         context_str = "\n\n".join(_extract_content(c) for c in rag).strip()
         if not answer:
-            return EvalScore("faithfulness", 1.0, "empty answer (vacuously faithful)")
+            return EvalScore.error("faithfulness", "empty answer (nothing to check)")
         if not context_str:
-            return EvalScore("faithfulness", 1.0, "no retrieved context to check against")
+            return EvalScore.na("faithfulness", "no retrieved context to check against")
         try:
             if self.mode == "single":
                 return await self._score_single(answer, context_str)
             return await self._score_claim_decomp(answer, context_str)
         except Exception as e:  # noqa: BLE001 -- fail-soft: never crash the eval run
             _logger.warning("faithfulness judge failed: %s", e)
-            return EvalScore("faithfulness", 0.0, f"judge failed: {e}")
+            return EvalScore.error("faithfulness", f"judge failed: {e}")
 
     async def _score_claim_decomp(self, answer: str, context_str: str) -> EvalScore:
         raw = await self._chat.complete([{"role": "user", "content": _DECOMPOSE_PROMPT.format(answer=answer)}])
-        claims = [c for c in _parse_json_list(raw) if c.strip()]
+        parsed = _parse_json_list(raw)
+        if parsed is None:
+            return EvalScore.error("faithfulness", "claim decomposition was not a JSON array")
+        claims = [c for c in parsed if c.strip()]
         if not claims:
-            return EvalScore("faithfulness", 1.0, "no atomic claims extracted")
+            return EvalScore.na("faithfulness", "answer makes no atomic claims")
         raw_v = await self._chat.complete(
             [
                 {
@@ -127,7 +136,7 @@ class FaithfulnessScorer(BaseScorer):
             ]
         )
         verdicts = _parse_json_list(raw_v)
-        if len(verdicts) != len(claims):
+        if verdicts is None or len(verdicts) != len(claims):
             # Batch parse mismatch -> per-claim NLI fallback (koboi's pattern).
             verdicts = await self._per_claim_nli(claims, context_str)
         supported = sum(1 for v in verdicts if normalize_verdict(v) == "SUPPORTED")
@@ -147,6 +156,7 @@ class FaithfulnessScorer(BaseScorer):
         resp = await self._chat.complete(
             [{"role": "user", "content": _SINGLE_PROMPT.format(context=context_str, answer=answer)}]
         )
-        m = re.search(r"([0-9]*\.?[0-9]+)", resp)
-        val = max(0.0, min(1.0, float(m.group(1)))) if m else 0.0
+        val = parse_judge_score("FAITHFULNESS", resp)
+        if val is None:
+            return EvalScore.error("faithfulness", "judge reply had no FAITHFULNESS score in [0, 1]")
         return EvalScore("faithfulness", round(val, 3), f"single-call judge: {val:.2f}")
