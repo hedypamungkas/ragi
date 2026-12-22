@@ -30,14 +30,14 @@ class OpenAIChatClient:
         timeout: float = 60.0,
         temperature: float = 0.0,
     ):
-        self._model = model
+        self.model = model
         self._temperature = temperature
         self._transport = HttpTransport(base_url or "https://api.openai.com/v1", BearerAuth(api_key), timeout=timeout)
 
     async def complete(self, messages: list[dict]) -> str:
         data = await self._transport.post(
             "/chat/completions",
-            {"model": self._model, "messages": messages, "temperature": self._temperature},
+            {"model": self.model, "messages": messages, "temperature": self._temperature},
         )
         choices = data.get("choices") or []
         if not choices:

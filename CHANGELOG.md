@@ -31,6 +31,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `[Source: ...]` citations resolve in Mode B; `citation_precision` scored them as wrong (#13).
 - A one-query `ragi compare` reports a CI of [-1, 1] instead of [0, 1], which could exclude the
   measured difference; synthetic runs no longer leave temp directories behind (#17).
+- `config_hash` covers the config, corpus and golden queries; two different BM25 setups used to share
+  one hash. **All hashes change.**
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed
@@ -44,6 +46,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 - `OpenAIEmbeddingClient(dimensions=...)`.
 - `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
+- `ragi eval --output FILE` writes a JSON run record: resolved config without secrets, corpus and
+  dataset hashes, versions and per-query scores (queries are stored as hashes).
+- `ragi eval --baseline FILE [--max-drop X]` exits 1 when a metric drops significantly against a
+  record of the same dataset, corpus and settings.
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal

@@ -39,6 +39,7 @@ from ragi.types import Chunk, RetrievalResult
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
+    from ragi.provenance import PipelineInfo
 
 _logger = logging.getLogger(__name__)
 
@@ -122,6 +123,8 @@ class BaseRetriever(ABC):
     """
 
     _chunks: list[Chunk]
+    #: Set by ``build_pipeline`` on the outermost retriever; ``None`` when constructed directly.
+    pipeline_info: PipelineInfo | None = None
 
     def _allowed_ids(self, metadata_filter: dict | None) -> set[str] | None:
         """Relevance-scoping filter -> the set of chunk ids that pass it.

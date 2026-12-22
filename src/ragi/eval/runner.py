@@ -13,10 +13,9 @@ Mode B (end-to-end, faithfulness via a ChatClient) is layered on in v0.4.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import random
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from ragi.eval.ci import bootstrap_ci
@@ -31,6 +30,7 @@ from ragi.eval.types import (
     GoldenQrel,
     MetricSummary,
 )
+from ragi.provenance import hash_json
 
 if TYPE_CHECKING:
     from ragi.protocols import ChatClient, Retriever
@@ -82,7 +82,7 @@ class StandaloneEvalRunner:
 
         aggregate = _summarize(per_metric, self.seed)
         rubric = evaluate_rubric(aggregate, n=len(qrels))
-        config_hash = _fingerprint(retriever, dataset, self.metrics, self.k, len(qrels))
+        settings = {"mode": "retrieval", "metrics": self.metrics, "k": self.k, "seed": self.seed}
         return EvalReport(
             dataset=dataset.name,
             n=len(qrels),
@@ -90,7 +90,7 @@ class StandaloneEvalRunner:
             per_case=per_case,
             aggregate=aggregate,
             rubric=rubric,
-            config_hash=config_hash,
+            **_provenance(retriever, qrels, settings),
         )
 
 
@@ -123,19 +123,19 @@ def _summarize(per_metric: dict[str, list[EvalScore]], seed: int) -> dict[str, M
     return aggregate
 
 
-def _fingerprint(retriever: Retriever, dataset: GoldenDataset, metrics: list[str], k: int, n: int) -> str:
-    """A reproducibility stamp of the measured configuration."""
-    payload = json.dumps(
-        {
-            "retriever": type(retriever).__name__,
-            "dataset": dataset.name,
-            "metrics": metrics,
-            "k": k,
-            "n": n,
-        },
-        sort_keys=True,
-    )
-    return hashlib.sha256(payload.encode()).hexdigest()[:12]
+def _provenance(retriever: Retriever, qrels: list[GoldenQrel], settings: dict) -> dict:
+    """The ``EvalReport`` fields that say what was measured, and the hash over all of them."""
+    info = getattr(retriever, "pipeline_info", None)
+    dataset_hash = hash_json([asdict(q) for q in qrels])
+    corpus_hash = info.corpus_hash if info else None
+    stack = info.hashed_config() if info else type(retriever).__name__
+    return {
+        "config_hash": hash_json([stack, corpus_hash, dataset_hash, settings]),
+        "config": info.config if info else None,
+        "corpus_hash": corpus_hash,
+        "dataset_hash": dataset_hash,
+        "settings": settings,
+    }
 
 
 def format_report(report: EvalReport, *, show_cases: int = 0) -> str:
@@ -267,13 +267,15 @@ class EndToEndEvalRunner:
 
         aggregate = _summarize(per_metric, self.seed)
         rubric = evaluate_rubric(aggregate, n=len(qrels))
-        config_hash = _fingerprint(
-            retriever,
-            dataset,
-            self.metrics + [sc.name for sc in self.scorers],
-            self.k,
-            len(qrels),
-        )
+        settings = {
+            "mode": "end_to_end",
+            "metrics": self.metrics,
+            "k": self.k,
+            "seed": self.seed,
+            "scorers": [sc.name for sc in self.scorers],
+            "chat_model": getattr(self._chat, "model", type(self._chat).__name__),
+            "prompt_hash": hash_json(self._prompt),
+        }
         return EvalReport(
             dataset=dataset.name,
             n=len(qrels),
@@ -281,7 +283,7 @@ class EndToEndEvalRunner:
             per_case=per_case,
             aggregate=aggregate,
             rubric=rubric,
-            config_hash=config_hash,
+            **_provenance(retriever, qrels, settings),
         )
 
     async def _generate(self, query: str, context_str: str) -> str | None:

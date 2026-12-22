@@ -15,6 +15,7 @@ import difflib
 import importlib
 import inspect
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from ragi.types import Chunk
 
 from ragi.fallback import fallback
+from ragi.provenance import PipelineInfo, hash_corpus, redact
 
 _logger = logging.getLogger(__name__)
 
@@ -239,7 +241,9 @@ def _resolve_kwargs(entry: ComponentEntry, conf: dict[str, Any]) -> dict[str, An
     return kwargs
 
 
-def _load_documents(conf: dict[str, Any], embedder: EmbeddingClient | None = None) -> tuple[BaseChunker, list[Chunk]]:
+def _load_documents(
+    conf: dict[str, Any], embedder: EmbeddingClient | None = None, texts: list[str] | None = None
+) -> tuple[BaseChunker, list[Chunk]]:
     """Load, parse, and chunk documents from config. Returns ``(chunker, chunks)``.
 
     Each ``documents[]`` entry selects a source:
@@ -252,6 +256,7 @@ def _load_documents(conf: dict[str, Any], embedder: EmbeddingClient | None = Non
 
     Fetched/loaded bytes are parsed by format via the parser registry; unreadable or
     oversized files are skipped. ``max_document_size_mb`` (default 10) bounds a single doc.
+    Each parsed document's text is appended to ``texts`` when given (for the corpus hash).
     """
     import glob as _glob
     from pathlib import Path as PathlibPath
@@ -335,6 +340,8 @@ def _load_documents(conf: dict[str, Any], embedder: EmbeddingClient | None = Non
                     "RAG: skipping %s (parsed to empty text; source_format=%s)", name, meta.get("source_format")
                 )
                 continue
+            if texts is not None:
+                texts.append(text)
             stem = PathlibPath(name).stem or name
             doc = Document(id=stem, title=stem, content=text, metadata={"source": stem, **meta})
             for chunk in chunker.chunk(doc):
@@ -433,7 +440,8 @@ def build_pipeline(
     if chat_client is None and (conf.get("query_rewrite") or conf.get("hyde")):
         chat_client = build_chat_client(conf.get("chat"))
 
-    _, all_chunks = _load_documents(conf, embedder)
+    texts: list[str] = []
+    _, all_chunks = _load_documents(conf, embedder, texts)
     if not all_chunks:
         _logger.warning("RAG enabled but no documents loaded")
         return None
@@ -472,7 +480,30 @@ def build_pipeline(
                 score_threshold=rerank_conf.get("score_threshold"),
             )
 
+    retriever.pipeline_info = PipelineInfo(redact(_with_defaults(conf)), hash_corpus(texts))
     return retriever
+
+
+def _with_defaults(conf: dict[str, Any]) -> dict[str, Any]:
+    """``conf`` plus the defaults of the selected components, so a changed default is visible."""
+    out = {"chunker": "paragraph", "retriever": "keyword", **conf}
+    for kind, registry in (("chunker", chunker_registry), ("retriever", retriever_registry)):
+        entry = registry.get(out[kind])
+        if entry is None:  # vectorstore, or an unknown name that fell back
+            continue
+        renamed = {param: key for key, param in entry.config_aliases.items()}
+        for param, spec in entry.parameters.items():
+            if param not in entry.inject and "default" in spec:
+                out.setdefault(renamed.get(param, param), spec["default"])
+    from ragi.chat.openai import OpenAIChatClient
+    from ragi.embeddings.openai import OpenAIEmbeddingClient
+
+    for section, client in (("embedder", OpenAIEmbeddingClient), ("chat", OpenAIChatClient)):
+        if isinstance(conf.get(section), dict):
+            defaults = {k: v["default"] for k, v in _extract_parameters(client).items() if "default" in v}
+            base_url = os.environ.get("OPENAI_BASE_URL") or None
+            out[section] = {"provider": "openai", **defaults, "base_url": base_url, **conf[section]}
+    return out
 
 
 # ---------------------------------------------------------------------------

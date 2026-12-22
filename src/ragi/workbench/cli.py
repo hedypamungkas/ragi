@@ -108,8 +108,12 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
+    from ragi.eval.record import compare_to_baseline, format_baseline, load_record, make_record, write_record
     from ragi.eval.runner import StandaloneEvalRunner, format_report
 
+    if args.max_drop is not None and not args.baseline:
+        raise SystemExit("ERROR: --max-drop needs --baseline")
+    baseline = load_record(args.baseline) if args.baseline else None  # fail before a paid run
     config = load_config(args.config)
     dataset = _resolve_dataset(args)
     retriever = _build_retriever(config, dataset)
@@ -122,9 +126,16 @@ def cmd_eval(args: argparse.Namespace) -> int:
         runner = StandaloneEvalRunner(metrics=tuple(metric_names), k=args.k)
         report = asyncio.run(runner.run(retriever, dataset, n=args.n))
     print(format_report(report, show_cases=args.show_cases))
-    if args.strict:
-        return 0 if report.rubric.overall_pass else 1
-    return 0
+    record = make_record(report)
+    if args.output:
+        write_record(record, args.output)
+        print(f"run record: {args.output}")
+    failed = args.strict and not report.rubric.overall_pass
+    if baseline is not None:
+        deltas = compare_to_baseline(record, baseline, max_drop=args.max_drop)
+        print(format_baseline(deltas))
+        failed = failed or any(d.regressed for d in deltas)
+    return 1 if failed else 0
 
 
 async def _run_end_to_end(retriever, dataset, args, metric_names):
@@ -212,6 +223,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--chat-model", default="gpt-4o-mini", help="chat/judge model for --mode end_to_end")
     p_eval.add_argument("--show-cases", type=int, default=3, help="print first N per-case rows")
     p_eval.add_argument("--strict", action="store_true", help="exit 1 if rubric FAILs (CI gate)")
+    p_eval.add_argument("--output", metavar="FILE", help="write a JSON run record")
+    p_eval.add_argument("--baseline", metavar="FILE", help="exit 1 if a metric regressed against this run record")
+    p_eval.add_argument(
+        "--max-drop", type=float, metavar="X", help="with --baseline: also fail when a mean drops by more than X"
+    )
     p_eval.set_defaults(func=cmd_eval)
 
     p_cmp = sub.add_parser("compare", help="A/B compare two stacks (paired bootstrap CI)")
