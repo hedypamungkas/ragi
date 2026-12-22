@@ -18,10 +18,11 @@ OpenAI / Claude SDK, v0, …).
 
 ## Why
 
-Every existing RAG library is **build-first, eval-as-afterthought** and locks you into
-its framework. ragi closes the loop the other way: eval is the spine, the stack
-is portable, and a **lexical-only baseline runs the entire closed loop with zero API
-key** — measure your retrieval quality for free *before* paying for embeddings.
+RAG frameworks such as LlamaIndex and Haystack ship evaluation components too. ragi is a small
+toolkit built around that step: the same config you measure is the one you compare, gate in CI and
+serve, and the tuned stack is portable to other agent frameworks. A **lexical-only baseline runs the
+retrieval loop with zero API key** — measure your retrieval quality for free *before* paying for
+embeddings.
 
 Reproducible baselines on a real MS MARCO golden set (built locally via one script;
 HF-cached, license-light): BM25 recall@10 ≈ **0.82–0.90** lexical, climbing to **~0.98**
