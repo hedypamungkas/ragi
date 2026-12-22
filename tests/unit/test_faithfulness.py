@@ -41,9 +41,9 @@ def test_verdict_normalization_substring_trap():
     assert normalize_verdict("garbage") == "UNSUPPORTED"  # strict default
 
 
-def test_no_context_is_vacuously_faithful():
+def test_no_context_is_na():
     score = asyncio.run(FaithfulnessScorer(MockChatClient()).score(EvalCase(query="q"), "ans", {"rag_results": []}))
-    assert score.value == 1.0
+    assert (score.status, score.value) == ("na", None)
 
 
 def test_single_call_mode_parses_score():
@@ -58,5 +58,29 @@ def test_fail_soft_on_judge_error():
             raise RuntimeError("judge down")
 
     score = asyncio.run(FaithfulnessScorer(BoomChat()).score(EvalCase(query="q"), "ans", _CTX))
-    assert score.value == 0.0
+    assert (score.status, score.value) == ("error", None)
     assert "judge failed" in score.reason
+
+
+def _score(chat, answer="ans", mode="claim_decomp"):
+    return asyncio.run(FaithfulnessScorer(chat, mode=mode).score(EvalCase(query="q"), answer, _CTX))
+
+
+def test_unparseable_decomposition_is_error_but_no_claims_is_na():
+    assert _score(MockChatClient(default="Sure! Here are the claims:")).status == "error"
+    assert _score(MockChatClient(default="[]")).status == "na"  # e.g. "I don't know"
+
+
+def test_empty_answer_is_error():
+    assert _score(MockChatClient(), answer="").status == "error"
+
+
+def test_unparseable_batch_verdicts_fall_back_to_per_claim():
+    chat = MockChatClient(
+        patterns={"atomic factual claims": '["a"]', "decide for EACH": "all good", "exactly one": "SUPPORTED"}
+    )
+    assert _score(chat).value == 1.0
+
+
+def test_single_mode_without_a_score_is_error():
+    assert _score(MockChatClient(default="Looks fine"), mode="single").status == "error"

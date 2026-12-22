@@ -39,6 +39,9 @@ DEFAULT_RUBRIC: list[RubricDimension] = [
 # Weights sum to 0.92 across the 10 metric dims + 0.08 confidence = 1.00.
 
 DEFAULT_MIN_N = 120  # below this a CI is too wide to be defensible; the gate hard-fails
+# Errored cases are excluded from the mean, so a dimension that loses more than this share of its
+# applicable cases FAILS: the surviving cases are no longer a fair sample.
+MAX_ERROR_RATE = 0.10
 
 
 def evaluate_rubric(
@@ -51,9 +54,9 @@ def evaluate_rubric(
     """Evaluate the rubric against a run's aggregate metrics.
 
     Each dimension: ``PASS`` if ``aggregate[metric_key].ci_low >= threshold``;
-    ``NA`` if the metric is absent (e.g. a v0.4-only dimension not yet measured);
-    ``FAIL`` otherwise. ``overall_pass`` requires ``min_n_ok`` AND every applicable
-    (present) dimension to PASS.
+    ``NA`` if the metric is absent or applied to no case; ``FAIL`` otherwise, including when
+    more than ``MAX_ERROR_RATE`` of the applicable cases errored. ``overall_pass`` requires
+    ``min_n_ok`` AND at least one applicable dimension AND every applicable one to PASS.
     """
     rubric = rubric if rubric is not None else DEFAULT_RUBRIC
     dims: list[DimensionResult] = []
@@ -64,7 +67,15 @@ def evaluate_rubric(
         if summary is None:
             dims.append(DimensionResult(d.name, "NA", f"metric '{d.metric_key}' not measured (v0.4)"))
             continue
+        applicable = summary.n + summary.n_error
+        if applicable == 0:
+            dims.append(DimensionResult(d.name, "NA", f"no applicable cases ({summary.n_na} NA)"))
+            continue
         weight_sum += d.weight
+        if summary.n_error / applicable > MAX_ERROR_RATE:
+            detail = f"{summary.n_error}/{applicable} cases errored (max {MAX_ERROR_RATE:.0%})"
+            dims.append(DimensionResult(d.name, "FAIL", detail))
+            continue
         if summary.ci_low >= d.threshold:
             status = "PASS"
             pass_weight += d.weight
@@ -74,13 +85,14 @@ def evaluate_rubric(
             DimensionResult(
                 d.name,
                 status,
-                f"{d.metric_key} CI-low {summary.ci_low:.3f} {'>=' if status == 'PASS' else '<'} {d.threshold}",
+                f"{d.metric_key} CI-low {summary.ci_low:.3f} {'>=' if status == 'PASS' else '<'} {d.threshold} (n={summary.n})",
             )
         )
 
     weighted_score = round(pass_weight / weight_sum, 3) if weight_sum > 0 else 0.0
     min_n_ok = n >= min_n
-    overall_pass = min_n_ok and all(dr.status == "PASS" for dr in dims if dr.status != "NA")
+    statuses = {dr.status for dr in dims} - {"NA"}
+    overall_pass = min_n_ok and statuses == {"PASS"}
     return RubricDecision(overall_pass=overall_pass, weighted_score=weighted_score, min_n_ok=min_n_ok, dimensions=dims)
 
 

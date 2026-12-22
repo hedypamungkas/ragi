@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from ragi.eval.generation_scorers import (
     AbstentionScorer,
     AnswerCorrectnessScorer,
@@ -43,7 +45,21 @@ class TestAnswerCorrectness:
 
     def test_no_expected_answer_is_na(self):
         score = asyncio.run(AnswerCorrectnessScorer().score(EvalCase(query="q"), "ans", {}))
-        assert score.value == 1.0
+        assert (score.status, score.value) == ("na", None)
+
+    @pytest.mark.parametrize("reply", ["CORRECTNESS: 8/10", "CORRECTNESS: 80%", "Fact 1 is wrong.", ""])
+    def test_unusable_judge_reply_is_error(self, reply):
+        case = EvalCase(query="q", expected_answer="Paris")
+        score = asyncio.run(AnswerCorrectnessScorer(MockChatClient(default=reply)).score(case, "Paris", {}))
+        assert (score.status, score.value) == ("error", None)
+
+    def test_judge_failure_is_error(self):
+        class Boom:
+            async def complete(self, messages):  # noqa: ARG002
+                raise RuntimeError("503")
+
+        case = EvalCase(query="q", expected_answer="Paris")
+        assert asyncio.run(AnswerCorrectnessScorer(Boom()).score(case, "Paris", {})).status == "error"
 
 
 class TestAbstention:
@@ -65,4 +81,4 @@ class TestAbstention:
 
     def test_not_oos_is_na(self):
         score = asyncio.run(AbstentionScorer().score(EvalCase(query="q", out_of_scope=False), "some answer", {}))
-        assert score.value == 1.0
+        assert (score.status, score.value) == ("na", None)

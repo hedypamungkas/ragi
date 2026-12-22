@@ -31,6 +31,11 @@ def _rag_sources(retrieved: list) -> set[str]:
     return sources
 
 
+def has_citations(answer: str) -> bool:
+    """True if ``answer`` carries at least one ``[n]`` or ``[Source: x]`` marker."""
+    return bool(CITATION_NUM.search(answer) or SOURCE_NAMED.search(answer))
+
+
 def citation_precision(answer: str, retrieved: list[dict | str], k: int = 10) -> float:
     """Fraction of citation markers in ``answer`` that resolve to a retrieved chunk.
 

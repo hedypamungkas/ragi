@@ -17,9 +17,25 @@ class EvalCase:
 
 @dataclass
 class EvalScore:
+    """One scorer's result for one case.
+
+    ``status`` is ``"ok"`` (``value`` is in [0, 1]), ``"na"`` (the dimension does not apply to
+    this case) or ``"error"`` (it applies but could not be measured). ``value`` is ``None`` for
+    ``na`` / ``error``: they are counted and reported, never averaged into the metric.
+    """
+
     name: str
-    value: float
+    value: float | None
     reason: str = ""
+    status: str = "ok"
+
+    @classmethod
+    def na(cls, name: str, reason: str) -> EvalScore:
+        return cls(name, None, reason, "na")
+
+    @classmethod
+    def error(cls, name: str, reason: str) -> EvalScore:
+        return cls(name, None, reason, "error")
 
 
 @dataclass
@@ -40,10 +56,14 @@ class GoldenDataset:
 
 @dataclass
 class MetricSummary:
+    """Mean + bootstrap CI over the ``n`` scored cases, plus the excluded-case counts."""
+
     mean: float
     ci_low: float
     ci_high: float
     n: int
+    n_na: int = 0  # not applicable (e.g. abstention on an in-scope query)
+    n_error: int = 0  # applicable but unmeasurable (e.g. the judge call failed)
 
 
 # --- run / decision result types ------------------------------------------

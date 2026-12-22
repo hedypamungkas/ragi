@@ -9,10 +9,11 @@ exposing ``.content``); reads gold needles directly from ``case.gold_needles``.
 from __future__ import annotations
 
 import asyncio
+import re
 from abc import ABC, abstractmethod
 
 from ragi.eval.ci import bootstrap_ci
-from ragi.eval.citation import citation_precision
+from ragi.eval.citation import citation_precision, has_citations
 from ragi.eval.metrics import _needles, compute_ranking_metric
 from ragi.eval.types import EvalCase, EvalScore
 
@@ -24,7 +25,21 @@ class BaseScorer(ABC):
 
     @abstractmethod
     async def score(self, case: EvalCase, output: str, context: dict) -> EvalScore:
-        """Evaluate one case and return a named score in [0, 1] with a reason."""
+        """Evaluate one case: a score in [0, 1], or ``EvalScore.na`` / ``EvalScore.error``."""
+
+
+def parse_judge_score(label: str, text: str) -> float | None:
+    """Read ``<label>: <0..1>`` (or a bare number) from a judge reply; ``None`` if absent/invalid.
+
+    Strict on purpose: ``8/10``, ``80%`` or an unrelated number in prose must not be clamped
+    into a perfect 1.0.
+    """
+    number = r"([0-9]*\.?[0-9]+)(?!\s*[/%]|\.?[0-9])"
+    m = re.search(rf"{label}[^\w.\-]*{number}", text or "", re.IGNORECASE) or re.fullmatch(number, (text or "").strip())
+    if m is None:
+        return None
+    value = float(m.group(1))
+    return value if 0.0 <= value <= 1.0 else None
 
 
 def _extract_content(chunk) -> str:
@@ -73,6 +88,8 @@ class CitationScorer(BaseScorer):
 
     async def score(self, case: EvalCase, output: str, context: dict) -> EvalScore:
         rag = context.get("rag_results") or []
+        if not has_citations(output):
+            return EvalScore.na("citation_precision", "answer has no citation markers")
         value = citation_precision(output, rag, self.k)
         reason = f"citation_precision={value:.3f} over {len(rag)} retrieved chunk(s) (k={self.k})"
         return EvalScore("citation_precision", round(value, 3), reason)
@@ -115,6 +132,8 @@ class BootstrapCIScorer(BaseScorer):
             samples = [float(x) for x in raw]
         if not samples and self.inner is not None:
             inner_score = await self.inner.score(case, output, context)
+            if inner_score.value is None:
+                return EvalScore("bootstrap_ci", None, inner_score.reason, inner_score.status)
             samples = [inner_score.value]
         if not samples:
             return EvalScore("bootstrap_ci", 0.0, "no samples in context and no inner scorer")
@@ -126,7 +145,15 @@ class BootstrapCIScorer(BaseScorer):
         if self.inner is None:
             return EvalScore("bootstrap_ci", 0.0, "no inner scorer configured")
         scores = await asyncio.gather(*(self.inner.score(c, o, ctx) for (c, o, ctx) in items))
-        return self._summarize([s.value for s in scores])
+        values = [s.value for s in scores if s.value is not None]
+        n_error = sum(1 for s in scores if s.status == "error")
+        excluded = f"{len(scores) - len(values) - n_error} NA, {n_error} error(s) excluded"
+        if not values:
+            return EvalScore("bootstrap_ci", None, excluded, "error" if n_error else "na")
+        out = self._summarize(values)
+        if len(values) < len(scores):
+            out.reason += f" ({excluded})"
+        return out
 
     def _summarize(self, samples: list[float]) -> EvalScore:
         result = bootstrap_ci(samples, confidence=self.ci, n_boot=self.n_boot, seed=self.seed)
