@@ -51,6 +51,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 - `OpenAIEmbeddingClient(dimensions=...)`.
 - `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
+- `ragi make-qrels` drafts golden queries from your documents with an LLM, and `ragi review-qrels`
+  lets a person accept, edit or reject them. Unreviewed and rejected entries never count as gold.
 - `ragi eval --output FILE` writes a JSON run record: resolved config without secrets, corpus and
   dataset hashes, versions and per-query scores (queries are stored as hashes).
 - `ragi eval --baseline FILE [--max-drop X]` exits 1 when a metric drops significantly against a

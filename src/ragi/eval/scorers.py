@@ -9,6 +9,7 @@ exposing ``.content``); reads gold needles directly from ``case.gold_needles``.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from abc import ABC, abstractmethod
 
@@ -26,6 +27,18 @@ class BaseScorer(ABC):
     @abstractmethod
     async def score(self, case: EvalCase, output: str, context: dict) -> EvalScore:
         """Evaluate one case: a score in [0, 1], or ``EvalScore.na`` / ``EvalScore.error``."""
+
+
+_FENCE = re.compile(r"```[a-zA-Z]*\s*(.*?)```", re.DOTALL)
+
+
+def parse_json_reply(text: str) -> object | None:
+    """Parse a model's JSON reply, tolerating a Markdown code fence. ``None`` = unparseable."""
+    fenced = _FENCE.search(text or "")
+    try:
+        return json.loads(fenced.group(1) if fenced else text)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_judge_score(label: str, text: str) -> float | None:

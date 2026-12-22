@@ -100,6 +100,19 @@ results = asyncio.run(retriever.retrieve("how do refunds work", top_k=5))
 print(results[0].chunk.content)
 ```
 
+### Draft a golden set from your documents
+
+```bash
+OPENAI_API_KEY=... ragi make-qrels bm25.yaml --out drafts.json -n 20   # at most 40 model calls
+ragi review-qrels drafts.json                                          # accept, edit or reject each one
+ragi eval bm25.yaml --dataset byo --qrels drafts.json
+```
+
+This sends the sampled passages to the model you configure. Each draft needs an exact quote from its
+passage, is marked `provenance: llm`, and **counts as gold only after a person accepts it**. Drafted
+questions tend to reuse the passage's words, which favours keyword search. Add real user questions
+before you compare lexical with semantic stacks.
+
 ### Catch regressions in CI
 
 ```bash

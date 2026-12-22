@@ -33,7 +33,10 @@ def _documented_commands() -> list[str]:
 
 def test_quickstart_runs(tmp_path):
     env = {**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"}
-    shell = "\n".join(_blocks(QUICKSTART, "bash"))  # includes the --output / --baseline example
+    blocks = _blocks(QUICKSTART, "bash")
+    needs_key = [b for b in blocks if "OPENAI_API_KEY=" in b]
+    assert len(needs_key) == 1 and "ragi make-qrels" in needs_key[0]  # covered by test_make_qrels.py
+    shell = "\n".join(b for b in blocks if b not in needs_key)
     run = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", shell], cwd=tmp_path, env=env, capture_output=True, text=True
     )

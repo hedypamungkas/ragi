@@ -16,10 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from typing import TYPE_CHECKING
 
-from ragi.eval.scorers import BaseScorer, parse_judge_score
+from ragi.eval.scorers import BaseScorer, parse_json_reply, parse_judge_score
 from ragi.eval.types import EvalCase, EvalScore
 
 if TYPE_CHECKING:
@@ -77,20 +76,13 @@ def _extract_content(item) -> str:
     return str(getattr(item, "content", ""))
 
 
-_FENCE = re.compile(r"```[a-zA-Z]*\s*(.*?)```", re.DOTALL)
-
-
 def _parse_json_list(text: str) -> list[str] | None:
-    """Parse a JSON array reply, tolerating a Markdown code fence. ``None`` = unparseable.
+    """Parse a JSON array reply; ``None`` = unparseable.
 
     ``None`` is distinct from ``[]``: "the judge reply was garbage" is an error, "the judge
     found no claims" is a valid answer.
     """
-    fenced = _FENCE.search(text or "")
-    try:
-        data = json.loads(fenced.group(1) if fenced else text)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return None
+    data = parse_json_reply(text)
     return [str(x) for x in data] if isinstance(data, list) else None
 
 

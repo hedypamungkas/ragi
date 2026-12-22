@@ -1,10 +1,11 @@
-"""ragi/workbench/cli -- the ``ragi`` command: ingest | eval | compare | serve | export-tool-schema.
+"""ragi/workbench/cli -- the ``ragi`` command: ingest | eval | compare | make-qrels | review-qrels | serve | ...
 
 The closed-loop driver:
 
     ragi ingest <config>                          # validate config + index corpus + probe
     ragi eval <config> --dataset msmarco -n 120    # measure (Mode A, no API key)
     ragi compare <cfgA> <cfgB> --metric recall@10  # A/B iterate
+    ragi make-qrels <config> --out golden.json     # draft golden queries, then: ragi review-qrels
     ragi serve <config> --transport stdio          # ship as a read-only MCP server
     ragi export-tool-schema --format openai        # ship as an OpenAI/Claude tool spec
 """
@@ -168,6 +169,40 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_make_qrels(args: argparse.Namespace) -> int:
+    """Draft golden queries from the config's documents; a person must review them before use."""
+    from ragi.chat.openai import build_chat_client
+    from ragi.eval.make_qrels import draft_qrels, save_dataset
+
+    out = Path(args.out)
+    if out.exists():
+        raise SystemExit(f"ERROR: {out} exists; choose another --out so reviewed queries are not lost")
+    config = load_config(args.config)
+    ragi.register_builtins()
+    # Only the chunks are needed, so skip the parts of the stack that would call other providers.
+    unused = ("retriever", "rerank", "query_rewrite", "hyde")
+    stack = ragi.build_pipeline({**{k: v for k, v in config.items() if k not in unused}, "retriever": "bm25"})
+    if stack is None:
+        raise SystemExit("ERROR: no documents loaded; check `documents:` in the config")
+    chat = build_chat_client({**(config.get("chat") or {}), **({"model": args.chat_model} if args.chat_model else {})})
+    drafts, discarded = asyncio.run(draft_qrels(stack._chunks, chat, n=args.n, seed=args.seed))
+    if not drafts:
+        raise SystemExit(f"ERROR: no usable drafts ({discarded} discarded)")
+    save_dataset({"name": out.stem, "qrels": drafts}, out)
+    print(f"{len(drafts)} drafts written to {out} ({discarded} discarded). None count as gold yet.")
+    print(f"next: ragi review-qrels {out}")
+    return 0
+
+
+def cmd_review_qrels(args: argparse.Namespace) -> int:
+    """Accept, edit or reject drafted queries in the terminal."""
+    from ragi.eval.make_qrels import review_qrels
+
+    counts = review_qrels(args.file, ask=input)
+    print(", ".join(f"{n} {state}" for state, n in counts.items()))
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     """Serve a pipeline as a read-only MCP server (stdio default, or --transport http).
 
@@ -195,6 +230,13 @@ def cmd_export_tool_schema(args: argparse.Namespace) -> int:
     out = {"mcp": to_mcp(spec), "openai": to_openai(spec), "anthropic": to_anthropic(spec), "base": spec}[args.format]
     print(dumps(out))
     return 0
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -239,6 +281,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--metric", default="recall@10", help="e.g. recall@10, ndcg@10, mrr@10")
     p_cmp.add_argument("-n", type=int, default=None)
     p_cmp.set_defaults(func=cmd_compare)
+
+    p_make = sub.add_parser("make-qrels", help="draft golden queries from your documents with an LLM (needs a key)")
+    p_make.add_argument("config", help="path to pipeline YAML; its `chat:` section selects the model")
+    p_make.add_argument("--out", required=True, help="new dataset JSON file")
+    p_make.add_argument("-n", type=_positive_int, default=20, help="queries to draft (at most 2n model calls)")
+    p_make.add_argument("--chat-model", default=None, help="override the `chat:` model")
+    p_make.add_argument("--seed", type=int, default=42, help="passage sampling seed")
+    p_make.set_defaults(func=cmd_make_qrels, allow_fallback=False)
+
+    p_review = sub.add_parser("review-qrels", help="accept, edit or reject drafted queries")
+    p_review.add_argument("file", help="dataset JSON written by make-qrels")
+    p_review.set_defaults(func=cmd_review_qrels)
 
     for p in (p_ingest, p_eval, p_cmp):
         p.add_argument(
