@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 (pre-1.0: minor may include breaking changes).
 
+## [Unreleased]
+
+### Fixed
+- `ragi-toolkit[mcp]` now requires `mcp>=1.0,<2`. mcp 2.x removed `mcp.server.fastmcp`, so a fresh
+  install could not start `ragi serve` (#9). An incompatible SDK is now reported as such instead of
+  as missing.
+
+### Internal
+- CI has an `extras` job that installs the optional extras and runs a real MCP client against the
+  server. The release workflow runs the test suite before it builds and publishes.
+
 ## [1.0.1] - 2026-07-27
 
 ### Added

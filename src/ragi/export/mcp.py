@@ -50,9 +50,15 @@ class RagWorkbenchMCPServer:
         port: int = 8000,
     ):
         try:
+            import mcp  # noqa: F401 -- probe: tells "SDK absent" apart from "SDK incompatible"
+        except ImportError as e:
+            raise LLMInvalidRequestError("(mcp) the mcp SDK is required: pip install 'ragi-toolkit[mcp]'") from e
+        try:
             from mcp.server.fastmcp import FastMCP
         except ImportError as e:
-            raise LLMInvalidRequestError("(mcp) the mcp SDK is required: pip install 'ragi[mcp]'") from e
+            raise LLMInvalidRequestError(
+                "(mcp) the installed mcp SDK is incompatible: ragi needs the 1.x FastMCP API (pip install 'mcp<2')"
+            ) from e
         self._retriever = retriever
         self._top_k_default = top_k_default
         self._mcp = FastMCP(name, host=host, port=port)

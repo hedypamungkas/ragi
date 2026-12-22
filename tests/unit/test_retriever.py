@@ -62,7 +62,9 @@ class TestNormalizeStemmer:
         assert _normalize_stemmer(False) is None
 
     def test_id_without_extra_warns_and_disables(self, monkeypatch):
-        monkeypatch.delitem(sys.modules, "Sastrawi", raising=False)
+        # None blocks the import even when the [indo-nlp] extra is installed
+        monkeypatch.setitem(sys.modules, "Sastrawi", None)
+        monkeypatch.setitem(sys.modules, "Sastrawi.Stemmer.StemmerFactory", None)
         assert _normalize_stemmer("id") is None
 
     def test_unknown_value_disables(self):
