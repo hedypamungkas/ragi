@@ -41,6 +41,9 @@ MAX_TIMEOUT = 30
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 _MAX_REDIRECTS = 5
+# The only caller-supplied headers that may follow a redirect to another origin. An allowlist,
+# because credentials also travel in custom headers (X-Api-Key, PRIVATE-TOKEN, ...).
+_CROSS_ORIGIN_SAFE_HEADERS = frozenset({"accept", "accept-language", "user-agent"})
 # Default hard cap (50 MB) for a single remote document when no ``max_bytes`` is
 # threaded in from the loader. Defends against buffer-before-limit DoS; the registry
 # passes the configured ``max_document_size_mb`` which overrides this for RAG ingestion.
@@ -117,6 +120,22 @@ def _close_stream(stream_ctx: object) -> None:
         stream_ctx.__exit__(None, None, None)  # type: ignore[attr-defined]
 
 
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    return url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme)
+
+
+def _headers_for_redirect(headers: dict | None, current: httpx.URL, target: httpx.URL) -> dict | None:
+    """Drop caller headers (they may hold credentials) when a redirect leaves the origin.
+
+    A plain HTTP -> HTTPS upgrade of the same host on default ports keeps them, as httpx does.
+    """
+    source, dest = _origin(current), _origin(target)
+    is_https_upgrade = source == ("http", current.host, 80) and dest == ("https", current.host, 443)
+    if not headers or source == dest or is_https_upgrade:
+        return headers
+    return {k: v for k, v in headers.items() if k.lower() in _CROSS_ORIGIN_SAFE_HEADERS}
+
+
 def fetch_http(
     url: str,
     *,
@@ -127,6 +146,8 @@ def fetch_http(
     """Fetch a single HTTP(S) document. Raises on failure.
 
     SSRF-checked on EVERY redirect hop (``follow_redirects=False`` + manual loop).
+    Caller ``headers`` are dropped once a redirect leaves the origin (see
+    ``_headers_for_redirect``), so credentials never reach another host.
     Retries on transient failures (``RETRYABLE_STATUS`` + transport errors).
 
     The body is read via a STREAMING request with a hard ``max_bytes`` bound, so an
@@ -169,7 +190,9 @@ def fetch_http(
                     resp = None
                     if not loc:
                         raise RuntimeError(f"HTTP {redir_status} from {current_url} had no Location header")
-                    current_url = str(httpx.URL(current_url).join(loc))
+                    next_url = httpx.URL(current_url).join(loc)
+                    headers = _headers_for_redirect(headers, httpx.URL(current_url), next_url)
+                    current_url = str(next_url)
                     continue
                 resp.raise_for_status()
                 # Content-Length pre-check: reject before consuming the body.

@@ -61,8 +61,10 @@ class _FakeRetriever:
     def __init__(self, results=None, exc=None):
         self._results = results if results is not None else [_result()]
         self._exc = exc
+        self.top_ks = []
 
     async def retrieve(self, query, *, top_k=5, metadata_filter=None):
+        self.top_ks.append(top_k)
         if self._exc:
             raise self._exc
         return self._results
@@ -116,6 +118,13 @@ class TestServer:
         search = server.fastmcp.tools["search"]
         out = await search(query="cell", top_k=2)
         assert "[Source: s.md]" in out and "the cell" in out
+
+    @pytest.mark.parametrize(("asked", "used"), [(-1, 1), (0, 1), (1, 1), (50, 50), (51, 50), (10**9, 50)])
+    async def test_search_tool_clamps_top_k(self, monkeypatch, asked, used):
+        _install_fake_mcp(monkeypatch)
+        retriever = _FakeRetriever()
+        await RagWorkbenchMCPServer(retriever).fastmcp.tools["search"](query="x", top_k=asked)
+        assert retriever.top_ks == [used]
 
     async def test_search_tool_swallows_retriever_error(self, monkeypatch):
         _install_fake_mcp(monkeypatch)

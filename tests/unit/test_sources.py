@@ -198,6 +198,7 @@ class _ScriptedClient:
     def __init__(self, responses, ssrf_allow=True):
         self._responses = list(responses)
         self.calls = []
+        self.sent_headers = []
 
     def __enter__(self):
         return self
@@ -207,6 +208,7 @@ class _ScriptedClient:
 
     def stream(self, method, url, headers=None):
         self.calls.append(url)
+        self.sent_headers.append(headers)
         item = self._responses.pop(0)
         if isinstance(item, _FakeResp):
             return _StreamCM(item)
@@ -291,6 +293,52 @@ class TestFetchHttp:
         assert sources.fetch_http("https://h/start") == b"landed"
         assert client.calls[0].endswith("/start")
         assert client.calls[1].endswith("/final")
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "https://other.example/doc",  # host changes
+            "https://h:8443/doc",  # port changes
+            "http://h/doc",  # https -> http downgrade
+            "//other.example/doc",  # scheme-relative
+        ],
+    )
+    def test_cross_origin_redirect_drops_configured_headers(self, monkeypatch, allow_ssrf, location):
+        client = _patch_http_client(monkeypatch, [_FakeResp(302, location=location), _FakeResp(200, body=b"ok")])
+        headers = {
+            "Authorization": "test-auth",
+            "cookie": "test-cookie",
+            "X-Api-Key": "test-key",
+            "Accept": "text/html",
+        }
+        assert sources.fetch_http("https://h/d", headers=headers) == b"ok"
+        assert client.sent_headers == [headers, {"Accept": "text/html"}]
+
+    def test_headers_stay_dropped_when_redirected_back(self, monkeypatch, allow_ssrf):
+        client = _patch_http_client(
+            monkeypatch,
+            [
+                _FakeResp(302, location="https://other.example/hop"),
+                _FakeResp(302, location="https://h/back"),
+                _FakeResp(200, body=b"ok"),
+            ],
+        )
+        sources.fetch_http("https://h/d", headers={"Authorization": "test-auth"})
+        assert client.sent_headers[1:] == [{}, {}]
+
+    @pytest.mark.parametrize(
+        ("start", "location"),
+        [
+            ("https://h/d", "/final"),
+            ("https://h/d", "https://H:443/final"),  # same origin, default port spelled out
+            ("http://h/d", "https://h/final"),  # plain HTTPS upgrade of the same host
+        ],
+    )
+    def test_same_origin_redirect_keeps_configured_headers(self, monkeypatch, allow_ssrf, start, location):
+        client = _patch_http_client(monkeypatch, [_FakeResp(302, location=location), _FakeResp(200, body=b"ok")])
+        headers = {"Authorization": "test-auth"}
+        sources.fetch_http(start, headers=headers)
+        assert client.sent_headers == [headers, headers]
 
     def test_redirect_without_location_raises(self, monkeypatch, allow_ssrf):
         _patch_http_client(monkeypatch, [_FakeResp(301, location=None)])

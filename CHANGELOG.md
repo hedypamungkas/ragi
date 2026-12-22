@@ -16,6 +16,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `ragi-toolkit[mcp]` now requires `mcp>=1.0,<2`. mcp 2.x removed `mcp.server.fastmcp`, so a fresh
   install could not start `ragi serve` (#9). An incompatible SDK is now reported as such instead of
   as missing.
+- The MCP `search` tool and the OpenAI/Anthropic adapters now limit `top_k` to 1-50, the range the
+  tool schema already advertised. Negative or huge values used to return most of the corpus (#14).
+
+### Security
+- HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
+  Only `Accept`, `Accept-Language` and `User-Agent` are kept. A source that needs credentials on
+  the redirect target must now be configured with that target's URL.
 
 ### Changed
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.
