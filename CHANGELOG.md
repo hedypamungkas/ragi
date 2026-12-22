@@ -18,6 +18,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   as missing.
 - The MCP `search` tool and the OpenAI/Anthropic adapters now limit `top_k` to 1-50, the range the
   tool schema already advertised. Negative or huge values used to return most of the corpus (#14).
+- The Chroma vector store now connects to the server URL in `vectorstore.path`. It used to ignore the
+  URL and always connect to `localhost:8000`, so **documents indexed with a server URL may be in a
+  Chroma server that was running on that machine, not in the one you configured**. If nothing was
+  listening there, indexing failed instead. To check, run this on the machine that ran ragi, with your
+  collection name (default `ragi`):
+  `python -c "import chromadb; print(chromadb.HttpClient().get_collection('ragi').count())"`.
+  Then index again to fill the configured server; ragi does not move or delete the old data.
+  A URL without a port now means 80 or 443, so add `:8000` if your server uses Chroma's default.
+  Invalid server URLs are rejected.
 
 ### Security
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
