@@ -284,7 +284,7 @@ def _load_documents(
         if p.is_dir():
             matches = sorted(f for f in p.rglob("*") if f.is_file())
             if not matches:
-                _logger.warning("RAG directory %r contains no files", path)
+                fallback(_logger, "RAG directory %r contains no files", path)
             return matches
         if not p.is_file():
             fallback(_logger, "RAG document path does not exist: %s", path)
@@ -296,7 +296,7 @@ def _load_documents(
                 try:
                     yield fp.name, fp.read_bytes()
                 except OSError as exc:
-                    _logger.warning("RAG: skipping unreadable file %s: %s", fp, exc)
+                    fallback(_logger, "RAG: skipping unreadable file %s: %s", fp, exc)
             return
         if not isinstance(entry, dict):
             return
@@ -308,7 +308,7 @@ def _load_documents(
                     try:
                         yield fp.name, fp.read_bytes()
                     except OSError as exc:
-                        _logger.warning("RAG: skipping unreadable file %s: %s", fp, exc)
+                        fallback(_logger, "RAG: skipping unreadable file %s: %s", fp, exc)
             return
         # Route on the EXPLICIT source so a realistic firecrawl/s3 entry (which carries
         # a ``url``) reaches its own fetcher instead of the generic HTTP one. (Previously
@@ -332,7 +332,7 @@ def _load_documents(
         fmt_hint = entry.get("format") if isinstance(entry, dict) else None
         for name, data in _resolve_entry(entry):
             if len(data) > max_bytes:
-                _logger.warning("Skipping %s: %d bytes exceeds max_document_size_mb=%d", name, len(data), max_mb)
+                fallback(_logger, "Skipping %s: %d bytes exceeds max_document_size_mb=%d", name, len(data), max_mb)
                 continue
             text, meta = dispatch_parser(name, data, format_hint=fmt_hint)
             if not text or not text.strip():

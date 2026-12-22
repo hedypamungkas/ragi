@@ -38,6 +38,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed
+- Inside `ragi.strict()`, which `ragi eval` and `ragi compare` use, a document that cannot be downloaded
+  or read, or is too large, raises `FallbackError` instead of leaving an incomplete corpus.
 - **Behaviour change:** every retriever has the same `retrieve()` signature (#16). `top_k` defaults to
   5; it was 3 for `keyword`, `bm25`, `semantic` and `hybrid`, so pass `top_k=3` to keep the old
   number of passages. The rerank, rewrite and vector-store retrievers now accept `top_k` by position.

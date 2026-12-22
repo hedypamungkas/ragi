@@ -31,7 +31,8 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx  # hard dependency (pyproject)
 
-from ragi.errors import LLMInvalidRequestError
+from ragi.errors import FallbackError, LLMInvalidRequestError
+from ragi.fallback import fallback
 
 _logger = logging.getLogger(__name__)
 
@@ -325,7 +326,7 @@ def fetch_http_entry(
 
     ``max_bytes`` is required -- the loader computes it from ``max_document_size_mb``.
     Network / SSRF / status / oversize failures log a warning and yield nothing (the
-    pipeline keeps building with the other sources) -- they never raise out.
+    pipeline keeps building with the other sources), or raise inside :func:`ragi.strict`.
     """
     url = entry.get("url", "")
     if not url:
@@ -344,7 +345,7 @@ def fetch_http_entry(
             max_bytes=max_bytes,
         )
     except Exception as exc:  # network / SSRF / status / oversize -> skip, keep building  # noqa: BLE001
-        _logger.warning("HTTP fetch failed for %s: %s", url, exc)
+        fallback(_logger, "HTTP fetch failed for %s: %s", url, exc)
         return
     name = name_from_url(url)
     # Cache only AFTER fetch_http succeeded -- it raises ValueError on an oversized
@@ -385,7 +386,7 @@ def fetch_s3_entry(
     bucket = entry.get("bucket")
     prefix = entry.get("key", "")
     if not bucket:
-        _logger.warning("s3 document source missing 'bucket'; skipping")
+        fallback(_logger, "s3 document source missing 'bucket'; skipping")
         return
     endpoint = entry.get("endpoint_url") or ""
     region = entry.get("region", "auto")
@@ -420,7 +421,8 @@ def fetch_s3_entry(
                 # metadata already declares an oversized payload (no get_object call).
                 obj_size = obj.get("Size")
                 if obj_size is not None and obj_size > max_bytes:
-                    _logger.warning(
+                    fallback(
+                        _logger,
                         "s3: skipping object %r (bucket=%s): Size %s exceeds %s byte limit",
                         okey,
                         bucket,
@@ -434,14 +436,14 @@ def fetch_s3_entry(
                     body = client.get_object(Bucket=bucket, Key=okey)["Body"]
                     data = body.read(max_bytes + 1)  # bounded read
                 except Exception as exc:  # noqa: BLE001
-                    _logger.warning("s3: skipping object %r (bucket=%s): %s", okey, bucket, exc)
+                    fallback(_logger, "s3: skipping object %r (bucket=%s): %s", okey, bucket, exc)
                     skipped += 1
                     continue
                 # Reject when the bounded read still crossed the cap (the body is
                 # larger than max_bytes even without / despite the Size metadata).
                 if len(data) > max_bytes:
-                    _logger.warning(
-                        "s3: skipping object %r (bucket=%s): exceeds %s byte limit", okey, bucket, max_bytes
+                    fallback(
+                        _logger, "s3: skipping object %r (bucket=%s): exceeds %s byte limit", okey, bucket, max_bytes
                     )
                     skipped += 1
                     continue
@@ -452,11 +454,13 @@ def fetch_s3_entry(
                         _logger.warning("DocumentCache write failed for s3://%s/%s: %s", bucket, okey, exc)
                 yield name, data
         if not found:
-            _logger.warning("s3 bucket=%s prefix=%r returned no objects", bucket, prefix)
+            fallback(_logger, "s3 bucket=%s prefix=%r returned no objects", bucket, prefix)
         if skipped:
             _logger.warning("s3: %d object(s) skipped due to errors (bucket=%s)", skipped, bucket)
+    except FallbackError:
+        raise  # strict mode already reported this one
     except Exception as exc:  # credentials / endpoint / network -> skip, keep building  # noqa: BLE001
-        _logger.warning("s3 fetch failed (bucket=%s): %s", bucket, exc)
+        fallback(_logger, "s3 fetch failed (bucket=%s): %s", bucket, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -512,21 +516,21 @@ def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Itera
         return
     api_key = entry.get("api_key") or os.getenv("FIRECRAWL_API_KEY", "")
     if not api_key:
-        _logger.warning("firecrawl source %s missing api_key; skipping", url)
+        fallback(_logger, "firecrawl source %s missing api_key; skipping", url)
         return
     # Defense in depth: validate the seed URL client-side before handing it to the SaaS.
     # ValueError = private range; OSError = DNS failure (gaierror). Either -> skip the entry.
     try:
         _check_url_ssrf(url)
     except (ValueError, OSError) as exc:
-        _logger.warning("firecrawl source %s rejected by SSRF guard: %s", url, exc)
+        fallback(_logger, "firecrawl source %s rejected by SSRF guard: %s", url, exc)
         return
 
     limit = int(entry.get("limit", 50))
     try:
         pages = _firecrawl_crawl(url, api_key, limit, entry.get("endpoint_url"))
     except Exception as exc:  # noqa: BLE001 - network / API / poll -> skip, keep building
-        _logger.warning("firecrawl crawl failed for %s: %s", url, exc)
+        fallback(_logger, "firecrawl crawl failed for %s: %s", url, exc)
         return
 
     found = False
@@ -555,7 +559,7 @@ def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Itera
                 _logger.warning("DocumentCache write failed for firecrawl %s: %s", page_url, exc)
         yield name, data
     if not found:
-        _logger.warning("firecrawl crawl of %s returned no usable pages", url)
+        fallback(_logger, "firecrawl crawl of %s returned no usable pages", url)
 
 
 # ---------------------------------------------------------------------------
