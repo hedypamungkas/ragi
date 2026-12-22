@@ -32,6 +32,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
   Only `Accept`, `Accept-Language` and `User-Agent` are kept. A source that needs credentials on
   the redirect target must now be configured with that target's URL.
+- HTTP document sources connect to the IP address the SSRF guard validated, so a DNS answer that
+  changes between the check and the connection can no longer reach internal services (#12). URLs
+  other than `http`/`https` are rejected. Behind an `HTTP(S)_PROXY` the proxy resolves the name, so
+  the proxy must block internal targets.
 
 ### Changed
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.

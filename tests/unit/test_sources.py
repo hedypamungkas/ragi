@@ -8,6 +8,9 @@ __enter__/__exit__).
 
 from __future__ import annotations
 
+import http.server
+import socket
+import threading
 import types
 
 import httpx
@@ -51,6 +54,12 @@ class TestSsrfGuard:
     def test_missing_hostname_rejected(self):
         with pytest.raises(ValueError, match="hostname not found"):
             sources._check_url_ssrf("not a url")
+
+    @pytest.mark.parametrize("url", ["ftp://host/doc", "gopher://host/doc"])
+    def test_other_schemes_rejected(self, monkeypatch, url):
+        _ssrf_monkey(monkeypatch, ["8.8.8.8"])
+        with pytest.raises(ValueError, match="only http and https"):
+            sources._check_url_ssrf(url)
 
     def test_dns_failure_rejected(self, monkeypatch):
         _ssrf_monkey(monkeypatch, OSError("gaierror"))
@@ -376,6 +385,117 @@ class TestFetchHttp:
         )
         sources.fetch_http("https://h/start")
         assert len(hops) == 2  # one SSRF check per hop
+
+
+# --------------------------------------------------------------------------- #
+# DNS pinning -- the connection goes to the validated address (issue #12)
+# --------------------------------------------------------------------------- #
+class TestDnsPinning:
+    @pytest.fixture(autouse=True)
+    def no_proxy(self, monkeypatch):
+        monkeypatch.setattr(sources, "getproxies", dict, raising=False)
+
+    @staticmethod
+    def _capture(monkeypatch, handler):
+        """Replace the real network layer; ``handler`` sees each outgoing request."""
+        sent = []
+
+        def handle_request(self, request):
+            sent.append(request)
+            return handler(request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+        return sent
+
+    def test_rebinding_record_never_reaches_loopback(self, monkeypatch):
+        """Public answer for the first lookup, loopback afterwards; a real server listens on loopback."""
+        hits = []
+
+        class Internal(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 -- http.server API
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"internal")
+
+            def log_message(self, *a):
+                pass
+
+        real, lookups = socket.getaddrinfo, []
+
+        def rebinding(host, port, *a, **kw):
+            if host not in ("rebind.example", b"rebind.example"):
+                return real(host, port, *a, **kw)
+            lookups.append(host)
+            ip = "93.184.216.34" if len(lookups) == 1 else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Internal) as srv:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            monkeypatch.setattr(socket, "getaddrinfo", rebinding)
+            try:
+                with pytest.raises(ValueError, match="unauthorized internal IP"):
+                    sources.fetch_http(f"http://rebind.example:{srv.server_address[1]}/doc")
+            finally:
+                srv.shutdown()
+        assert hits == []
+
+    def test_connects_to_validated_ip_and_keeps_hostname(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["93.184.216.34"])
+        sent = self._capture(monkeypatch, lambda request: httpx.Response(200, content=b"ok"))
+        assert sources.fetch_http("https://docs.example:8443/d?q=1") == b"ok"
+        assert str(sent[0].url) == "https://93.184.216.34:8443/d?q=1"
+        assert sent[0].headers["host"] == "docs.example:8443"
+        assert sent[0].extensions["sni_hostname"] == "docs.example"  # TLS verifies this name
+
+    def test_each_redirect_hop_is_pinned(self, monkeypatch):
+        ips = {"a.example": "93.184.216.34", "b.example": "2606:2800:220:1::1"}
+        monkeypatch.setattr(
+            sources.socket, "getaddrinfo", lambda host, *a, **kw: [(None, None, None, None, (ips[host], 0))]
+        )
+        replies = [httpx.Response(302, headers={"location": "https://b.example/2"}), httpx.Response(200, content=b"ok")]
+        sent = self._capture(monkeypatch, lambda request: replies.pop(0))
+        sources.fetch_http("https://a.example/1")
+        assert [(r.url.host, r.extensions["sni_hostname"]) for r in sent] == [
+            ("93.184.216.34", "a.example"),
+            ("2606:2800:220:1::1", "b.example"),
+        ]
+
+    def test_falls_back_to_next_validated_address(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["2606:2800:220:1::1", "93.184.216.34"])
+
+        def handler(request):
+            if ":" in request.url.host:
+                raise httpx.ConnectError("no IPv6 route")
+            return httpx.Response(200, content=b"ok")
+
+        sent = self._capture(monkeypatch, handler)
+        assert sources.fetch_http("https://docs.example/d") == b"ok"
+        assert len(sent) == 2
+
+    def test_all_addresses_failing_raises_connect_error(self, monkeypatch):
+        _ssrf_monkey(monkeypatch, ["93.184.216.34"])
+
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        self._capture(monkeypatch, handler)
+        with pytest.raises(httpx.ConnectError):
+            sources.fetch_http("https://docs.example/d")
+
+    @pytest.mark.parametrize(("bypass", "host"), [(False, "docs.example"), (True, "93.184.216.34")])
+    def test_env_proxy_gets_the_hostname_unless_bypassed(self, monkeypatch, bypass, host):
+        _ssrf_monkey(monkeypatch, ["93.184.216.34"])
+        monkeypatch.setattr(sources, "getproxies", lambda: {"https": "proxy.example:3128"})
+        monkeypatch.setattr(sources, "proxy_bypass", lambda h: bypass)
+        sent = self._capture(monkeypatch, lambda request: httpx.Response(200, content=b"ok"))
+        sources.fetch_http("https://docs.example/d")
+        assert sent[0].url.host == host
+
+    def test_connections_are_not_reused_across_hostnames(self):
+        # The pool is keyed by IP; reuse would skip the TLS check for a second name on that IP.
+        transport = sources._PinnedTransport()
+        assert transport._direct._pool._max_keepalive_connections == 0
 
 
 # --------------------------------------------------------------------------- #

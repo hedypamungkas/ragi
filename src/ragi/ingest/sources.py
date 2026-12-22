@@ -28,6 +28,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import getproxies, proxy_bypass
 
 import httpx  # hard dependency (pyproject)
 
@@ -58,8 +59,11 @@ _SECRET_KEYS = frozenset({"access_key_id", "secret_access_key", "headers", "toke
 # ---------------------------------------------------------------------------
 
 
-def _check_url_ssrf(url: str) -> None:
+def _check_url_ssrf(url: str) -> list[str]:
     """Parse URL, resolve hostname, verify it does not point to a private network.
+
+    Returns the validated addresses. Connect to one of these, never to the hostname: a second
+    lookup may answer differently (DNS rebinding). :class:`_PinnedTransport` does that.
 
     Pure stdlib (~40 LOC). Resolves the hostname via ``socket.getaddrinfo`` and rejects
     any returned IP whose ``ipaddress`` properties mark it as loopback, private,
@@ -70,6 +74,8 @@ def _check_url_ssrf(url: str) -> None:
     hostname = parsed.hostname
     if not hostname:
         raise ValueError("invalid URL -- hostname not found")
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme {parsed.scheme!r} -- only http and https are allowed")
     try:
         addrs = socket.getaddrinfo(hostname, None)
     except OSError as exc:  # gaierror / DNS failure -> treat as SSRF rejection
@@ -87,6 +93,56 @@ def _check_url_ssrf(url: str) -> None:
             or ip.is_reserved
         ):
             raise ValueError("URL points to unauthorized internal IP address")
+    return list(dict.fromkeys(str(sa[0]) for _, _, _, _, sa in addrs))
+
+
+def _env_proxy(url: httpx.URL) -> str | None:
+    """The environment proxy for ``url``, or None for a direct connection."""
+    proxies = getproxies()
+    proxy = proxies.get(url.scheme) or proxies.get("all")
+    if not proxy or proxy_bypass(url.host):
+        return None
+    return proxy if "://" in proxy else f"http://{proxy}"
+
+
+class _PinnedTransport(httpx.BaseTransport):
+    """Resolve, validate and connect in one step, so DNS cannot change in between.
+
+    The request goes to a validated IP; the original hostname stays in the ``Host`` header and is
+    the name TLS verifies. Behind an environment proxy the proxy resolves the name itself, so
+    pinning cannot apply: the hostname is passed on, and the proxy must block internal targets.
+    """
+
+    def __init__(self) -> None:
+        # No keep-alive: the pool is keyed by IP, so a second hostname on the same IP would
+        # otherwise reuse a TLS session that was verified for the first one.
+        self._direct = httpx.HTTPTransport(limits=httpx.Limits(max_keepalive_connections=0))
+        self._proxied: dict[str, httpx.HTTPTransport] = {}
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        proxy = _env_proxy(request.url)
+        if proxy:
+            if proxy not in self._proxied:
+                self._proxied[proxy] = httpx.HTTPTransport(proxy=httpx.Proxy(proxy))
+            return self._proxied[proxy].handle_request(request)
+        error: httpx.HTTPError | None = None
+        for ip in _check_url_ssrf(str(request.url)):
+            pinned = httpx.Request(
+                request.method,
+                request.url.copy_with(host=ip),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": request.url.raw_host.decode("ascii")},
+            )
+            try:
+                return self._direct.handle_request(pinned)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                error = exc  # e.g. no IPv6 route -> try the next validated address
+        raise error  # type: ignore[misc]  # _check_url_ssrf never returns an empty list
+
+    def close(self) -> None:
+        for transport in (self._direct, *self._proxied.values()):
+            transport.close()
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +201,8 @@ def fetch_http(
 ) -> bytes:
     """Fetch a single HTTP(S) document. Raises on failure.
 
-    SSRF-checked on EVERY redirect hop (``follow_redirects=False`` + manual loop).
+    SSRF-checked on EVERY redirect hop (``follow_redirects=False`` + manual loop), and each
+    connection goes to the address that was validated (:class:`_PinnedTransport`).
     Caller ``headers`` are dropped once a redirect leaves the origin (see
     ``_headers_for_redirect``), so credentials never reach another host.
     Retries on transient failures (``RETRYABLE_STATUS`` + transport errors).
@@ -158,7 +215,7 @@ def fetch_http(
     if max_bytes is None:
         max_bytes = _DEFAULT_MAX_DOC_BYTES
     timeout_s = max(1, min(int(timeout or MAX_TIMEOUT), MAX_TIMEOUT))
-    with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+    with httpx.Client(timeout=timeout_s, follow_redirects=False, transport=_PinnedTransport()) as client:
         current_url = url
         resp = None
         stream_ctx = None
