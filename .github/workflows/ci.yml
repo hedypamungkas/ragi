@@ -90,3 +90,15 @@ jobs:
       - name: MCP server round-trip (real client, stdio)
         run: pytest --no-cov -v tests/integration/test_mcp_server.py
       - run: pytest
+
+  # Audits every extra users can install. The security job covers only [dev].
+  audit-extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pip-audit
+      - run: python -m pip install -e ".[mcp,parsers,indo-nlp,eval,rerank-local,vector-faiss,adapters-langchain,adapters-llamaindex,rag-cloud,vectorstore-chroma,vectorstore-pgvector]"
+      - run: python scripts/audit_extras.py
