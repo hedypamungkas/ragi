@@ -35,7 +35,7 @@ from ragi.fallback import fallback
 from ragi.ingest.filters import matches_filter
 from ragi.registry import register_retriever, retriever_registry
 from ragi.retrieval.stopwords import STOPWORDS_EN, STOPWORDS_ID, get_stopwords
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -139,7 +139,7 @@ class BaseRetriever(ABC):
 
     @abstractmethod
     async def retrieve(
-        self, query: str, top_k: int = 3, metadata_filter: dict | None = None
+        self, query: str, top_k: int = 5, metadata_filter: dict | None = None
     ) -> list[RetrievalResult]: ...
 
 
@@ -221,7 +221,8 @@ class KeywordRetriever(BaseRetriever):
             return 0.0
         return dot / (norm_q * norm_c)
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         query_terms = self._tokenize(query)
         if not query_terms:
             return []
@@ -298,7 +299,8 @@ class BM25Retriever(BaseRetriever):
             tokens = [self._stemmer(t) for t in tokens]
         return tokens
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         query_terms = self._tokenize(query)
         if self._synonyms:
             query_terms = query_terms + [a for t in query_terms for a in self._synonyms.get(t, [])]
@@ -443,12 +445,13 @@ class SemanticRetriever(BaseRetriever):
     async def _fallback_retrieve(self, query: str, top_k: int, metadata_filter: dict | None) -> list[RetrievalResult]:
         if self._fallback is None:
             self._fallback = KeywordRetriever(self._chunks, synonyms=self._synonyms)
-        results = await self._fallback.retrieve(query, top_k, metadata_filter=metadata_filter)
+        results = await self._fallback.retrieve(query, top_k=top_k, metadata_filter=metadata_filter)
         for r in results:
             r.retrieval_method = "semantic (fallback to keyword)"
         return results
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         await self._ensure_index_built()
 
         if not self._embedding_available:
@@ -522,7 +525,8 @@ class HybridRetriever(BaseRetriever):
         self._keyword = KeywordRetriever(chunks, synonyms=synonyms)
         self._semantic = SemanticRetriever(chunks, embedder=embedder, synonyms=synonyms)
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         # Get results from both retrievers (fetch more than top_k for fusion).
         fetch_k = max(top_k * 3, 10)
         kw_results = await self._keyword.retrieve(query, top_k=fetch_k, metadata_filter=metadata_filter)

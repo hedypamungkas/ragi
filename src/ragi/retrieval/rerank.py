@@ -35,7 +35,7 @@ from ragi._internal.http import BearerAuth, HttpTransport
 from ragi.errors import LLMInvalidRequestError
 from ragi.fallback import fallback
 from ragi.retrieval.retriever import BaseRetriever
-from ragi.types import RetrievalResult
+from ragi.types import RetrievalResult, check_top_k
 
 _logger = logging.getLogger(__name__)
 
@@ -274,9 +274,8 @@ class CrossEncoderReranker(BaseRetriever):
         self._score_threshold = score_threshold
         self._provider = backend.provider
 
-    async def retrieve(
-        self, query: str, *, top_k: int = 5, metadata_filter: dict | None = None
-    ) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         cap = _PROVIDER_MAX_BATCH.get(self._provider, 2048)
         fetch_k = min(max(top_k * self._fetch_multiplier, top_k + 5), cap)
         results = await self._base.retrieve(query, top_k=fetch_k, metadata_filter=metadata_filter)

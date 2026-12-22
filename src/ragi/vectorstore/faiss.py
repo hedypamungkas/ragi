@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ragi.errors import LLMInvalidRequestError
 from ragi.ingest.filters import matches_filter
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -103,6 +103,7 @@ class FaissVectorStore:
         top_k: int = 5,
         filter: dict | None = None,
     ) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         if self._index is None or not self._chunks:
             return []
         if isinstance(query, str):

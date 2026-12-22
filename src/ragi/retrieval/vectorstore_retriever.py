@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from ragi.fallback import fallback
 from ragi.retrieval.retriever import BaseRetriever
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -58,9 +58,8 @@ class VectorStoreRetriever(BaseRetriever):
                 )
             self._indexed = True
 
-    async def retrieve(
-        self, query: str, *, top_k: int = 5, metadata_filter: dict | None = None
-    ) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         await self._ensure_indexed()
         if self._embedder is None:
             return []

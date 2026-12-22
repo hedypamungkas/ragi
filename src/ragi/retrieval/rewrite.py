@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from ragi.fallback import fallback
 from ragi.retrieval.retriever import BaseRetriever
+from ragi.types import check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import ChatClient
@@ -176,9 +177,8 @@ class RewritingRetriever(BaseRetriever):
         self._mode = mode
         self.last_rewrite: dict | None = None
 
-    async def retrieve(
-        self, query: str, *, top_k: int = 5, metadata_filter: dict | None = None
-    ) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         effective, meta = await self._rewriter.rewrite(query, mode=self._mode)
         self.last_rewrite = meta
         return await self._base.retrieve(effective, top_k=top_k, metadata_filter=metadata_filter)
