@@ -17,8 +17,8 @@ Two built-in strategies, self-registering on import via
 
 - ``in_memory``: augments the user message before it's stored in conversation memory
   (the stored row carries the context, so later turns see it).
-- ``on_the_fly``: augments the last user message in-place before each LLM call, keeping
-  stored memory clean; caches the formatted context per user-content.
+- ``on_the_fly``: augments the last user message in-place before each LLM call (pass a
+  copy of the stored messages to keep them clean); caches the formatted context per user-content.
 """
 
 from __future__ import annotations
@@ -35,6 +35,9 @@ if TYPE_CHECKING:
     from ragi.types import RetrievalResult
 
 _logger = logging.getLogger(__name__)
+
+# FIFO bound for the on_the_fly caches (same size as the rewrite and query-embedding caches).
+_CACHE_MAXSIZE = 256
 
 # Injected into the augmented user message when retrieval returned NO usable context
 # (no hits, or the relevance_threshold / dedup collapsed everything to empty). An
@@ -170,9 +173,12 @@ class InMemoryAugmentation(AugmentationStrategy):
 class OnTheFlyAugmentation(AugmentationStrategy):
     """Retrieve context and rewrite the last user message in-place per LLM call.
 
-    Keeps stored memory clean (the context never enters conversation history) and
-    re-retrieves as the query evolves across turns. Caches the formatted context per
+    Re-retrieves as the query evolves across turns. Caches the formatted context per
     user-content so a repeated message (e.g. a retried turn) doesn't re-retrieve.
+
+    Safe to call before every LLM call of a turn: a message this instance has already
+    augmented is left as it is. To keep stored history free of context, pass a copy of
+    the stored messages, because the message dict is edited in place.
 
     On an empty retrieval (``ABSTENTION_MARKER``) the messages list is returned
     unmodified so the bare question goes to the LLM (which applies its own
@@ -195,6 +201,14 @@ class OnTheFlyAugmentation(AugmentationStrategy):
             logger=logger,
         )
         self._cache: dict[str, str] = {}
+        # Messages this instance produced (dict used as an ordered set).
+        self._augmented: dict[str, None] = {}
+
+    @staticmethod
+    def _remember(store: dict, key: str, value: str | None) -> None:
+        if key not in store and len(store) >= _CACHE_MAXSIZE:
+            store.pop(next(iter(store)))
+        store[key] = value
 
     async def augment_for_llm(self, messages: list[dict]) -> list[dict]:
         last_user_idx = None
@@ -207,6 +221,8 @@ class OnTheFlyAugmentation(AugmentationStrategy):
             return messages
 
         user_content = messages[last_user_idx].get("content", "")
+        if user_content in self._augmented:
+            return messages  # our own output from an earlier call in this turn
 
         if user_content in self._cache:
             context = self._cache[user_content]
@@ -218,10 +234,12 @@ class OnTheFlyAugmentation(AugmentationStrategy):
             # empty result means "genuinely no match", not a transient failure. Revisit
             # if a transient-empty retriever is ever added (its blips would cache as
             # permanent abstention for a given user message).
-            self._cache[user_content] = context
+            self._remember(self._cache, user_content, context)
 
         if context == ABSTENTION_MARKER:
             return messages
 
-        messages[last_user_idx]["content"] = self._build_augmented_message(user_content, context)
+        augmented = self._build_augmented_message(user_content, context)
+        self._remember(self._augmented, augmented, None)
+        messages[last_user_idx]["content"] = augmented
         return messages

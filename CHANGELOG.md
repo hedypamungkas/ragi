@@ -27,6 +27,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Then index again to fill the configured server; ragi does not move or delete the old data.
   A URL without a port now means 80 or 443, so add `:8000` if your server uses Chroma's default.
   Invalid server URLs are rejected.
+- `on_the_fly` augmentation no longer wraps its own output when it runs more than once in a turn.
+  Repeated calls nested the context, searched with the augmented text and grew the cache without
+  limit (#11).
 
 ### Security
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
