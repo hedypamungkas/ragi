@@ -59,6 +59,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Internal
 - CI has an `extras` job that installs the optional extras and runs a real MCP client against the
   server. The release workflow runs the test suite before it builds and publishes.
+- Pull requests test one Python version on macOS instead of four. All four run nightly and before a
+  release, which is not published unless they pass. Linux still tests every version.
 
 ## [1.0.1] - 2026-07-27
 
