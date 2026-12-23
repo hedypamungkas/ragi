@@ -63,9 +63,9 @@ class ChatClient(Protocol):
 
 @runtime_checkable
 class VectorStore(Protocol):
-    """Pluggable backend. v0.1 ships ``InMemoryVectorStore``; external backends arrive v0.3+."""
+    """Pluggable backend. ragi's own stores also have ``sync`` and ``delete`` and return a ``SyncResult``."""
 
-    async def add(self, chunks: list[Chunk]) -> None: ...
+    async def add(self, chunks: list[Chunk]) -> object: ...
 
     async def search(
         self, query: str | list[float], *, top_k: int, filter: dict | None = None

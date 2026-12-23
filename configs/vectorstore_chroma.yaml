@@ -11,5 +11,7 @@ vectorstore:
   backend: chroma
   collection: ragi
   path: data/chroma  # persistent dir (or a server URL with its port, e.g. http://chroma.example:8000)
+  # Without `sync`, Chroma keeps the old text of an edited document and ragi warns.
+  # sync: my-docs  # a name for this corpus: replace its edited rows and DELETE those of removed documents
 documents:
   - path: data/ir_corpus

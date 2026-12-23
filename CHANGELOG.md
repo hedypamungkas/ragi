@@ -9,6 +9,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Fixed
+- **Vector stores behave the same in every backend**, checked by one shared test suite.
+  - Chroma scores are cosine similarity. They were computed from an L2 distance. New collections use
+    cosine distance; existing ones keep their setting and are scored correctly.
+  - Chroma filters with more than one condition no longer fail, and a filter no longer hides matches
+    that Chroma's approximate index misses.
+  - pgvector compares numbers as numbers. `year >= 1000` used to compare text, so it matched 999.
+    A number in a filter no longer matches the same digits stored as text.
+  - Adding a chunk twice to the in-memory or FAISS store no longer duplicates it.
+  - An existing pgvector table can be searched before anything is added.
 - **Documents with the same file name no longer replace each other in the index** (#7).
   `team_a/notes.md` and `team_b/notes.md` both had the ID `notes`, so one was scored with the other's
   text, a `metadata_filter` could return the wrong one, and citations looked the same.
@@ -20,7 +29,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     is added when the ID is different, and citations use it.
   - **If you keep an index in Chroma or pgvector** and have files in subfolders, their old rows stay
     in the store beside the new ones. ragi reports this on the first query and deletes nothing. Use a
-    new collection or table.
+    new collection or table, or `sync` (see Added).
   - Golden datasets: `gold_doc` for a file in a subfolder is now `team_a/notes`. Built-in metrics do
     not use it; an eval warns when it finds an old value.
   - Two chunks with the same ID, for example from a custom chunker, raise `ValueError`.
@@ -71,6 +80,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `cache_key` string to share vectors between instances or persist them to disk.
 
 ### Added
+- Vector stores have `sync(chunks, corpus=...)` and `delete(ids)`. `sync` replaces edited rows and
+  **deletes the rows of removed documents**. Give the corpus a name with `sync: my-docs` under
+  `vectorstore:` to run it when the index is built. It is off by default, and ragi then deletes nothing.
+  - It only touches rows that an earlier `sync` wrote for the same name. Rows from ragi 1.1.0 or earlier,
+    from `add` or from another tool are kept and reported; set `replace_unmarked: true` once to replace
+    or delete them.
+  - It deletes nothing if a document cannot be read or a chunk cannot be embedded.
+  - Without `sync`, Chroma keeps the old row of an edited document and reports it; pgvector replaces it.
+- Persistent stores embed only new or changed chunks. A different embedding model counts as a change.
+- pgvector tables created by ragi get an HNSW index. For an existing table, call `create_index()` once.
 - `OpenAIEmbeddingClient(dimensions=...)`.
 - `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
 - `ragi make-qrels` drafts golden queries from your documents with an LLM, and `ragi review-qrels`
@@ -82,6 +101,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal
+- The `extras` job runs the vector-store tests against real Chroma, FAISS and pgvector.
 - CI audits the dependencies of every optional extra. Known advisories without a fixed release are
   listed, with reasons and a review date, in `.github/SECURITY.md`.
 

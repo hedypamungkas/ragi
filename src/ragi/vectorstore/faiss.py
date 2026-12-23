@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from ragi.errors import LLMInvalidRequestError
 from ragi.ingest.filters import matches_filter
 from ragi.types import Chunk, RetrievalResult, check_top_k
+from ragi.vectorstore._base import BaseVectorStore, Mark, StoredRow
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -48,7 +49,7 @@ def _require_faiss() -> None:
         raise LLMInvalidRequestError(f"(vector-faiss) faiss-cpu required: {_INSTALL_HINT}")
 
 
-class FaissVectorStore:
+class FaissVectorStore(BaseVectorStore):
     """FAISS ``IndexFlatIP`` backend. Cosine via L2-normalized inner product.
 
     Holds a parallel ``list[Chunk]`` so metadata filters can be applied post-ANN --
@@ -65,6 +66,7 @@ class FaissVectorStore:
         self._dim = dim
         self._index: Any = None  # built lazily on first add when dim is unknown
         self._chunks: list[Chunk] = []
+        self._marks: dict[str, Mark] = {}
 
     @staticmethod
     def _normalize_rows(mat: Any) -> Any:
@@ -73,28 +75,31 @@ class FaissVectorStore:
         norms[norms < 1e-10] = 1.0
         return mat / norms
 
-    async def add(self, chunks: list[Chunk]) -> None:
-        if not chunks:
-            return
-        to_embed = [c for c in chunks if c.embedding is None]
-        if to_embed and self._embedder is not None:
-            vectors = await self._embedder.embed_batch([c.content for c in to_embed])
-            for c, v in zip(to_embed, vectors, strict=True):
-                c.embedding = v
-        # drop chunks whose embedding still isn't resolvable
-        usable = [c for c in chunks if c.embedding is not None]
-        if not usable:
-            return
+    def _stored(self, ids: list[str] | None) -> dict[str, StoredRow]:
+        return {i: StoredRow(self._marks[i]) for i in (self._marks if ids is None else ids) if i in self._marks}
+
+    def _write(self, chunks: list[Chunk], marks: list[Mark]) -> None:
+        self._delete([c.id for c in chunks if c.id in self._marks])
         if self._dim is None:
-            self._dim = len(usable[0].embedding)  # type: ignore[arg-type]
-        mat = numpy.asarray(  # type: ignore[union-attr]
-            [c.embedding for c in usable], dtype="float32"
-        )
+            self._dim = len(chunks[0].embedding)  # type: ignore[arg-type]
+        mat = numpy.asarray([c.embedding for c in chunks], dtype="float32")  # type: ignore[union-attr]
         mat = self._normalize_rows(mat)
         if self._index is None:
             self._index = faiss.IndexFlatIP(self._dim)  # type: ignore[union-attr]
         self._index.add(mat)  # type: ignore[union-attr]
-        self._chunks.extend(usable)
+        self._chunks.extend(chunks)
+        self._marks.update(zip((c.id for c in chunks), marks, strict=True))
+
+    def _delete(self, ids: list[str]) -> None:
+        if not ids:
+            return
+        gone = set(ids)
+        rows = [i for i, c in enumerate(self._chunks) if c.id in gone]
+        # A flat index closes the gaps in order, so row i stays self._chunks[i].
+        self._index.remove_ids(numpy.asarray(rows, dtype="int64"))  # type: ignore[union-attr]
+        self._chunks = [c for c in self._chunks if c.id not in gone]
+        for i in gone:
+            del self._marks[i]
 
     async def search(
         self,

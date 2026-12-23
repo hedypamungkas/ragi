@@ -35,6 +35,17 @@ The lib has **zero `koboi.*` imports** — it's a clean extraction. Framework ob
 - `EmbeddingClient.embed/embed_batch` + `ChatClient.complete` — split from a monolithic LLM
   client so a **lexical-only (BM25) stack needs zero LLM clients** (Mode A runs API-key-free).
 - `VectorStore.add/search/count` — pluggable backends (memory/faiss/chroma/pgvector).
+  ragi's stores also have `sync` and `delete`. When a document was edited since the index was built:
+
+  | | Chroma | pgvector |
+  |---|---|---|
+  | `add` (the default) | keeps the old row, and ragi warns | replaces the row |
+  | `sync` (`sync: my-docs`) | replaces the row | replaces the row |
+
+  Rows of removed documents stay in both, with a warning, until `sync` or `delete` removes them. `sync`
+  needs a name for the corpus and marks its rows with it. It only replaces and deletes rows with that
+  mark; `replace_unmarked: true` also replaces and deletes rows without any mark, for example those of
+  ragi 1.1.0. It deletes nothing if a document cannot be read or a chunk cannot be embedded.
 - `Reranker` / `Scorer` / `Chunker` / `Parser`.
 
 ## Registry + `build_pipeline`

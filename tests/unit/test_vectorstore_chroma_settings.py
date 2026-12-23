@@ -17,7 +17,7 @@ def _vector(ef):
     return {"float_list": {"vector_index": {"config": {"embedding_function": ef}}}}
 
 
-def _open(monkeypatch, configuration=None, schema=None):
+def _open(monkeypatch, configuration=None, schema=None, exists=True):
     opened = {}
 
     class Collection:
@@ -31,11 +31,19 @@ def _open(monkeypatch, configuration=None, schema=None):
         configuration = property(_builds)
         schema = property(_builds)
 
-    def get_or_create_collection(**kwargs):
-        opened.update(kwargs)
+    def get_collection(**kwargs):
+        opened["get"] = kwargs
+        if not exists:
+            raise ValueError("not found")
         return Collection()
 
-    client = types.SimpleNamespace(get_or_create_collection=get_or_create_collection)
+    def create_collection(**kwargs):
+        opened["create"] = kwargs
+        return Collection()
+
+    client = types.SimpleNamespace(
+        get_collection=get_collection, create_collection=create_collection, get_max_batch_size=lambda: 100
+    )
     monkeypatch.setattr(chroma, "chromadb", types.SimpleNamespace(EphemeralClient=lambda: client))
     monkeypatch.setattr(chroma, "_HAS_CHROMA", True)
     chroma.ChromaVectorStore()
@@ -52,9 +60,10 @@ def _open(monkeypatch, configuration=None, schema=None):
         {"configuration": {"embedding_function": DEFAULT}, "schema": {"keys": {"text": _vector(FOREIGN)}}},
     ],
 )
-def test_foreign_settings_are_refused(monkeypatch, stored):
+@pytest.mark.parametrize("exists", [True, False])
+def test_foreign_settings_are_refused(monkeypatch, stored, exists):
     with pytest.raises(LLMInvalidRequestError, match="not created by ragi"):
-        _open(monkeypatch, **stored)
+        _open(monkeypatch, **stored, exists=exists)
 
 
 @pytest.mark.parametrize(
@@ -67,8 +76,11 @@ def test_foreign_settings_are_refused(monkeypatch, stored):
         {"schema": {"keys": {"embedding_function": {"string": {}}}}},  # a metadata field with that name
     ],
 )
-def test_own_and_empty_settings_are_accepted(monkeypatch, stored):
-    assert _open(monkeypatch, **stored)["embedding_function"] is None
+@pytest.mark.parametrize("exists", [True, False])
+def test_own_and_empty_settings_are_accepted(monkeypatch, stored, exists):
+    opened = _open(monkeypatch, **stored, exists=exists)
+    assert set(opened) == ({"get"} if exists else {"get", "create"})
+    assert all(kwargs["embedding_function"] is None for kwargs in opened.values())
 
 
 @pytest.mark.parametrize(

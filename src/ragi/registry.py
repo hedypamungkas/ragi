@@ -16,6 +16,7 @@ import importlib
 import inspect
 import logging
 import os
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from ragi.retrieval.retriever import BaseRetriever
     from ragi.types import Chunk
 
-from ragi.fallback import fallback
+from ragi.fallback import fallback, strict
 from ragi.provenance import PipelineInfo, hash_corpus, recorded_config
 
 _logger = logging.getLogger(__name__)
@@ -394,7 +395,7 @@ _SECTION_KEYS = {
     "chat": {"provider", "model", "base_url", "timeout", "api_key_env"},
     "rerank": {"provider", "model", "base_url", "api_key", "timeout", "fetch_multiplier", "score_threshold"},
     "rewrite": {"query_cache_size", "fallback_to_raw"},
-    "vectorstore": {"backend", "dim", "collection", "path", "dsn", "table"},
+    "vectorstore": {"backend", "dim", "collection", "path", "dsn", "table", "sync", "replace_unmarked"},
 }
 
 
@@ -467,7 +468,13 @@ def build_pipeline(
         chat_client = build_chat_client(conf.get("chat"))
 
     texts: list[str] = []
-    _, all_chunks = _load_documents(conf, embedder, texts)
+    store_conf = (conf.get("vectorstore") or {}) if conf.get("retriever") == "vectorstore" else {}
+    sync = store_conf.get("sync") or None
+    if sync is not None and not isinstance(sync, str):
+        raise ValueError("vectorstore.sync must be a name for this corpus, e.g. 'sync: handbook'")
+    # Syncing deletes the rows of missing documents, so a document that cannot be read must stop the build.
+    with strict() if sync else nullcontext():
+        _, all_chunks = _load_documents(conf, embedder, texts)
     if not all_chunks:
         _logger.warning("RAG enabled but no documents loaded")
         return None
@@ -478,8 +485,14 @@ def build_pipeline(
         from ragi.retrieval.vectorstore_retriever import VectorStoreRetriever
         from ragi.vectorstore import build_store
 
-        store = build_store(conf.get("vectorstore") or {}, embedder=embedder)
-        retriever = VectorStoreRetriever(all_chunks, embedder=embedder, store=store)
+        store = build_store(store_conf, embedder=embedder)
+        retriever = VectorStoreRetriever(
+            all_chunks,
+            embedder=embedder,
+            store=store,
+            sync=sync,
+            replace_unmarked=store_conf.get("replace_unmarked") is True,
+        )
     else:
         retriever = _build_retriever(all_chunks, conf, embedder=embedder)
 
