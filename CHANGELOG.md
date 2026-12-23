@@ -8,6 +8,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+
 ### Fixed
 - **Mode B no longer reports false passes.** Scorers returned a perfect `1.0` when they could not
   measure anything: LLM outage, unparseable judge reply, no reference answer, in-scope query for
