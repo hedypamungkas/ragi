@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
@@ -49,6 +50,13 @@ _INSTALL_HINT = "pip install 'ragi[vectorstore-chroma]'"
 def _require_chroma() -> None:
     if not _HAS_CHROMA:
         raise LLMInvalidRequestError(f"(vectorstore-chroma) chromadb required: {_INSTALL_HINT}")
+    # These versions build the stored embedding function while opening a collection, before
+    # _require_own_settings can look at it.
+    version = getattr(chromadb, "__version__", "")
+    if re.fullmatch(r"1\.0\.(\d|1[01])", version):
+        raise LLMInvalidRequestError(
+            f"(vectorstore-chroma) chromadb {version} is not supported: pip install -U 'chromadb>=1.0.12'"
+        )
 
 
 def _looks_like_url(s: str) -> bool:
@@ -86,6 +94,40 @@ def _http_client_args(url: str) -> dict[str, Any]:
     }
 
 
+def _stored_embedding_settings(node: Any) -> Iterator[Any]:
+    """Yield every ``embedding_function`` entry in raw collection settings."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "keys" and isinstance(value, dict):  # field name -> settings; names are user data
+                for field in value.values():
+                    yield from _stored_embedding_settings(field)
+            elif key == "embedding_function":
+                yield value
+            else:
+                yield from _stored_embedding_settings(value)
+
+
+def _require_own_settings(collection: Any, name: str) -> None:
+    """Refuse a collection whose stored settings name an embedding function ragi did not set.
+
+    Chroma builds that function inside this process when chunks are added. Only the raw JSON is read
+    here: the ``configuration`` and ``schema`` properties would build it.
+    """
+    model = getattr(collection, "_model", None)
+    raw = [getattr(collection, "configuration_json", None), getattr(model, "serialized_schema", None)]
+    for setting in _stored_embedding_settings({"configuration": raw[0], "schema": raw[1]}):
+        if setting is None:
+            continue
+        kind = setting.get("type") if isinstance(setting, dict) else None
+        # "default" is what ragi 1.0.1 stored; Chroma builds nothing for "legacy" and "unknown".
+        if kind in ("legacy", "unknown") or (kind == "known" and setting.get("name") == "default"):
+            continue
+        raise LLMInvalidRequestError(
+            f"(vectorstore-chroma) collection {name!r} has an embedding function that was not created by ragi. "
+            "Use another collection name, or index again into a new collection."
+        )
+
+
 class ChromaVectorStore:
     """ChromaDB collection backend (persistent / HTTP / ephemeral)."""
 
@@ -103,7 +145,9 @@ class ChromaVectorStore:
             client = chromadb.PersistentClient(path=path)  # type: ignore[union-attr]
         else:
             client = chromadb.EphemeralClient()  # type: ignore[union-attr]
-        self._collection = client.get_or_create_collection(name=collection)
+        # ragi always supplies embeddings, so the collection needs no embedding function.
+        self._collection = client.get_or_create_collection(name=collection, embedding_function=None)
+        _require_own_settings(self._collection, collection)
 
     async def add(self, chunks: list[Chunk]) -> None:
         if not chunks:
