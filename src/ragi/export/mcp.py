@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from ragi.errors import LLMInvalidRequestError
 from ragi.export.toolschema import clamp_top_k
+from ragi.types import citation
 
 if TYPE_CHECKING:
     from ragi.protocols import Retriever
@@ -32,7 +33,7 @@ def _format_results(results: list) -> str:
         return "No passages found for that query."
     blocks: list[str] = []
     for i, r in enumerate(results, 1):
-        source = r.chunk.metadata.get("source", r.chunk.doc_id)
+        source = citation(r.chunk)
         header = f"[{i}] [Source: {source}] (score: {r.score:.3f}, method: {r.retrieval_method})"
         blocks.append(f"{header}\n{r.chunk.content}")
     return "\n\n---\n\n".join(blocks)

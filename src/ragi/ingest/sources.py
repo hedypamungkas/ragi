@@ -24,8 +24,9 @@ import logging
 import os
 import socket
 import time
+from collections import Counter
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 from urllib.request import getproxies, proxy_bypass
 
@@ -33,6 +34,7 @@ import httpx  # hard dependency (pyproject)
 
 from ragi.errors import FallbackError, LLMInvalidRequestError
 from ragi.fallback import fallback
+from ragi.ingest.doc_ids import short_hash
 
 _logger = logging.getLogger(__name__)
 
@@ -195,6 +197,12 @@ def name_from_url(url: str) -> str:
     path = urlparse(url).path
     name = path.rsplit("/", 1)[-1] if path else ""
     return name or "document"
+
+
+def s3_folder(entry: dict) -> str:
+    """The folder part of an S3 entry's ``key`` prefix; object names are relative to it."""
+    prefix = entry.get("key") or ""
+    return prefix[: prefix.rfind("/") + 1]
 
 
 def source_key(spec: dict) -> str:
@@ -407,7 +415,7 @@ def fetch_s3_entry(
                 if okey.endswith("/"):  # folder marker
                     continue
                 found = True
-                name = okey.rsplit("/", 1)[-1] or okey
+                name = okey.removeprefix(s3_folder(entry))
                 # Include endpoint_url + region in the key so two backends with the
                 # same bucket+key don't collide in a shared cache dir.
                 ckey = source_key(
@@ -415,7 +423,7 @@ def fetch_s3_entry(
                 )
                 cached = doc_cache.get(ckey) if doc_cache else None
                 if cached is not None:
-                    yield cached
+                    yield name, cached[1]  # older caches hold only the last part of the name
                     continue
                 # Size pre-check -- skip the download entirely when the object
                 # metadata already declares an oversized payload (no get_object call).
@@ -500,6 +508,11 @@ def _firecrawl_crawl(base_url: str, api_key: str, limit: int, endpoint: str | No
         raise RuntimeError("firecrawl crawl job timed out")
 
 
+def _page_url(page: dict) -> str:
+    meta = page.get("metadata")
+    return (meta.get("sourceURL") if isinstance(meta, dict) else "") or ""
+
+
 def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Iterator[tuple[str, bytes]]:
     """Yield ``(name, bytes)`` for pages of a Firecrawl site crawl, with per-page cache.
 
@@ -534,18 +547,20 @@ def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Itera
         return
 
     found = False
+    pages = [page for page in pages if isinstance(page, dict)]
+    names = Counter(name_from_url(_page_url(page) or url) for page in pages)
     for page in pages:
-        if not isinstance(page, dict):
-            continue
-        meta = page.get("metadata") or {}
-        page_url = (meta.get("sourceURL") if isinstance(meta, dict) else "") or url
-        name = name_from_url(page_url) or "page"
+        page_url = _page_url(page) or url
+        name = name_from_url(page_url)
+        if names[name] > 1:  # e.g. every page whose URL ends in "/"
+            path = PurePosixPath(name)
+            name = f"{path.stem}-{short_hash(page_url)}{path.suffix}"
         ckey = source_key({"source": "firecrawl", "url": page_url})
         if doc_cache:
             cached = doc_cache.get(ckey)
             if cached is not None:
                 found = True
-                yield cached
+                yield name, cached[1]
                 continue
         content = page.get("markdown", "") or page.get("html", "")
         if not content:

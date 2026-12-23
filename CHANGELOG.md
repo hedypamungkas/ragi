@@ -9,6 +9,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Fixed
+- **Documents with the same file name no longer replace each other in the index** (#7).
+  `team_a/notes.md` and `team_b/notes.md` both had the ID `notes`, so one was scored with the other's
+  text, a `metadata_filter` could return the wrong one, and citations looked the same.
+  - The document ID is now the path relative to the configured folder, glob or S3 prefix, without the
+    extension: `team_a/notes`. Files directly in that folder keep their ID.
+  - Documents that would still share an ID get their extension added, then a short hash. A warning
+    names the ID.
+  - `metadata["source"]` is still the file name, so existing filters work. `metadata["source_path"]`
+    is added when the ID is different, and citations use it.
+  - **If you keep an index in Chroma or pgvector** and have files in subfolders, their old rows stay
+    in the store beside the new ones. ragi reports this on the first query and deletes nothing. Use a
+    new collection or table.
+  - Golden datasets: `gold_doc` for a file in a subfolder is now `team_a/notes`. Built-in metrics do
+    not use it; an eval warns when it finds an old value.
+  - Two chunks with the same ID, for example from a custom chunker, raise `ValueError`.
 - **Embedding cache is keyed by model** (#10). Comparing two embedding models in one process, or
   switching model with an on-disk cache, silently reused the first model's vectors. On-disk caches
   written by 1.1.0 or earlier are ignored, so the corpus is **re-embedded once** after upgrading.

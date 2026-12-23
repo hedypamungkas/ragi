@@ -39,3 +39,8 @@ def check_top_k(top_k: int) -> int:
     if k < 1:
         raise ValueError(f"top_k must be at least 1, got {k}")
     return k
+
+
+def citation(chunk: Chunk) -> str:
+    """The name to cite a chunk by: its source, or the longer path when only that is unique."""
+    return chunk.metadata.get("source_path") or chunk.metadata.get("source", chunk.doc_id)

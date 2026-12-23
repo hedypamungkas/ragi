@@ -16,6 +16,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from ragi.fallback import fallback
+from ragi.ingest.doc_ids import check_unique_ids
 from ragi.retrieval.retriever import BaseRetriever
 from ragi.types import Chunk, RetrievalResult, check_top_k
 
@@ -34,6 +35,7 @@ class VectorStoreRetriever(BaseRetriever):
         embedder: EmbeddingClient | None = None,
         store: Any = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._embedder = embedder
         self._store = store
@@ -55,6 +57,15 @@ class VectorStoreRetriever(BaseRetriever):
                     "VectorStoreRetriever: %d of %d chunks could not be embedded and are not searchable",
                     missing,
                     len(self._chunks),
+                )
+            extra = self._store.count - len(self._chunks)
+            if extra > 0:
+                fallback(
+                    _logger,
+                    "VectorStoreRetriever: the store holds %d rows that are not in the current documents, and "
+                    "searches can return them. They may come from an earlier index: document IDs changed for "
+                    "files in subfolders. Use a new collection or table to search only the current documents",
+                    extra,
                 )
             self._indexed = True
 

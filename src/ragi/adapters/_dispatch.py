@@ -13,6 +13,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from ragi.export.toolschema import clamp_top_k
+from ragi.types import citation
 
 if TYPE_CHECKING:
     from ragi.protocols import Retriever
@@ -26,7 +27,7 @@ def format_search_result(results: list) -> str:
         return "No passages found."
     blocks: list[str] = []
     for i, r in enumerate(results, 1):
-        source = r.chunk.metadata.get("source", r.chunk.doc_id)
+        source = citation(r.chunk)
         blocks.append(f"[{i}] [Source: {source}] (score: {r.score:.3f})\n{r.chunk.content}")
     return "\n\n---\n\n".join(blocks)
 

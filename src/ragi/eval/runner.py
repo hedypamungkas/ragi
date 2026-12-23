@@ -31,6 +31,7 @@ from ragi.eval.types import (
     MetricSummary,
 )
 from ragi.provenance import hash_json
+from ragi.types import citation
 
 if TYPE_CHECKING:
     from ragi.protocols import ChatClient, Retriever
@@ -68,11 +69,13 @@ class StandaloneEvalRunner:
 
         per_metric: dict[str, list[EvalScore]] = {f"retrieval_{m}": [] for m in self.metrics}
         per_case: list[CaseResult] = []
+        renamed: dict[str, str] = {}
 
         for qrel in qrels:
             results = await retriever.retrieve(qrel.query, top_k=self.k)
             retrieved_contents = [r.chunk.content for r in results]
             doc_ids = [r.chunk.doc_id for r in results]
+            renamed |= _renamed_gold_doc(qrel, results)
             scores: list[EvalScore] = []
             for metric in self.metrics:
                 s = _score_retrieval(metric, retrieved_contents, qrel, self.k)
@@ -80,6 +83,7 @@ class StandaloneEvalRunner:
                 scores.append(s)
             per_case.append(CaseResult(query=qrel.query, retrieved_doc_ids=doc_ids, scores=scores))
 
+        _report_renamed(renamed)
         aggregate = _summarize(per_metric, self.seed)
         rubric = evaluate_rubric(aggregate, n=len(qrels))
         settings = {"mode": "retrieval", "metrics": self.metrics, "k": self.k, "seed": self.seed}
@@ -91,6 +95,32 @@ class StandaloneEvalRunner:
             aggregate=aggregate,
             rubric=rubric,
             **_provenance(retriever, qrels, settings),
+        )
+
+
+def _renamed_gold_doc(qrel: GoldenQrel, results: list) -> dict[str, str]:
+    """``{gold_doc: current ID}`` when a dataset names a file in a subfolder by its bare name.
+
+    Built-in metrics do not read ``gold_doc``, but a custom scorer that compares it with ``doc_id``
+    would silently find no match.
+    """
+    ids = [r.chunk.doc_id for r in results]
+    if not qrel.gold_doc or qrel.gold_doc in ids:
+        return {}
+    for r in results:
+        if r.chunk.metadata.get("source") == qrel.gold_doc:
+            return {qrel.gold_doc: r.chunk.doc_id}
+    return {}
+
+
+def _report_renamed(renamed: dict[str, str]) -> None:
+    if renamed:
+        old, new = next(iter(renamed.items()))
+        _logger.warning(
+            "%d gold_doc value(s) use a document ID from an earlier ragi version, e.g. %r is now %r",
+            len(renamed),
+            old,
+            new,
         )
 
 
@@ -177,7 +207,7 @@ _RAG_GENERATION_PROMPT = (
 
 def _source(result) -> str:
     """The name a ``[Source: ...]`` marker uses, in the prompt and when scoring citations."""
-    return result.chunk.metadata.get("source", result.chunk.doc_id)
+    return citation(result.chunk)
 
 
 def _format_context(results: list) -> str:
@@ -235,11 +265,13 @@ class EndToEndEvalRunner:
         for sc in self.scorers:
             per_metric.setdefault(sc.name, [])
         per_case: list[CaseResult] = []
+        renamed: dict[str, str] = {}
 
         for qrel in qrels:
             results = await retriever.retrieve(qrel.query, top_k=self.k)
             retrieved_contents = [r.chunk.content for r in results]
             doc_ids = [r.chunk.doc_id for r in results]
+            renamed |= _renamed_gold_doc(qrel, results)
             ctx_dicts = [{"content": r.chunk.content, "doc_id": r.chunk.doc_id, "source": _source(r)} for r in results]
             context_str = _format_context(results)
             scores: list[EvalScore] = []
@@ -265,6 +297,7 @@ class EndToEndEvalRunner:
                 scores.append(s)
             per_case.append(CaseResult(query=qrel.query, retrieved_doc_ids=doc_ids, scores=scores))
 
+        _report_renamed(renamed)
         aggregate = _summarize(per_metric, self.seed)
         rubric = evaluate_rubric(aggregate, n=len(qrels))
         settings = {

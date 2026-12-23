@@ -29,6 +29,7 @@ from abc import ABC
 from typing import TYPE_CHECKING
 
 from ragi.registry import register_augmentation
+from ragi.types import citation
 
 if TYPE_CHECKING:
     from ragi.retrieval.retriever import BaseRetriever
@@ -119,7 +120,7 @@ class AugmentationStrategy(ABC):  # noqa: B024 - registry type marker; methods h
         # Numbered citations [1] [2] ... so the model can echo references back.
         parts: list[str] = []
         for i, r in enumerate(results, start=1):
-            source = r.chunk.metadata.get("source", r.chunk.doc_id)
+            source = citation(r.chunk)
             parts.append(f"[{i}] [Source: {source}]\n{r.chunk.content}")
         context = "\n---\n".join(parts)
 

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from ragi.embeddings.cache import _EMBEDDING_CACHE
 from ragi.fallback import fallback
+from ragi.ingest.doc_ids import check_unique_ids
 from ragi.ingest.filters import matches_filter
 from ragi.registry import register_retriever, retriever_registry
 from ragi.retrieval.stopwords import STOPWORDS_EN, STOPWORDS_ID, get_stopwords
@@ -167,6 +168,7 @@ class KeywordRetriever(BaseRetriever):
         stopwords: bool | set[str] | frozenset[str] | str | None = None,
         stemmer: str | bool | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         # Optional lexical-bridge map applied to the QUERY only.
         self._synonyms: dict[str, list[str]] = {k.lower(): v for k, v in (synonyms or {}).items()}
@@ -271,6 +273,7 @@ class BM25Retriever(BaseRetriever):
         stopwords: bool | set[str] | frozenset[str] | str | None = None,
         stemmer: str | bool | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._k1 = k1
         self._b = b
@@ -364,6 +367,7 @@ class SemanticRetriever(BaseRetriever):
         embedder: EmbeddingClient | None = None,
         synonyms: dict[str, list[str]] | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._embedder = embedder
         # Query-side synonym bridge, propagated to every keyword fallback so that
@@ -515,6 +519,7 @@ class HybridRetriever(BaseRetriever):
         keyword_weight: float = 1.0,
         synonyms: dict[str, list[str]] | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._rrf_k = rrf_k
         self._semantic_weight = semantic_weight
