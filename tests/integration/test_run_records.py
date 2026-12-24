@@ -87,6 +87,45 @@ documents:
     assert redact({"max_tokenizer": 3, "k1": 1.5}) == {"max_tokenizer": 3, "k1": 1.5}
 
 
+def test_file_locations_never_reach_the_record(project):
+    root = str(project.root)
+    config = f"""
+retriever: bm25
+documents: [{{path: "{root}/docs"}}]
+document_cache_path: "{root}/cache"
+vectorstore: {{backend: chroma, path: "{root}/chroma"}}
+"""
+    record = _record(project, config)
+    assert root not in json.dumps(record)
+    assert "documents" not in record["config"] and "document_cache_path" not in record["config"]
+    assert record["config"]["vectorstore"]["path"] == "chroma"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"path": "../someone/store"}, {"path": "store"}),
+        ({"path": "https://chroma.example:8000/db"}, {"path": "https://chroma.example:8000/db"}),
+        ({"model": "/home/someone/models/bge"}, {"model": "bge"}),
+        ({"model": "~/models/bge"}, {"model": "bge"}),
+        ({"model": "C:\\Users\\someone\\bge"}, {"model": "bge"}),
+        ({"model": "file:///home/someone/bge"}, {"model": "bge"}),
+        ({"model": "BAAI/bge-reranker-v2-m3"}, {"model": "BAAI/bge-reranker-v2-m3"}),
+    ],
+)
+def test_paths_are_reduced_to_names(value, expected):
+    assert redact(value) == expected
+
+
+def test_config_hash_is_the_same_in_another_folder(project, tmp_path_factory):
+    def config(folder):
+        return f"retriever: bm25\nvectorstore: {{backend: chroma, path: {folder}/chroma}}\n"
+
+    a = _record(project, config(tmp_path_factory.mktemp("a")))
+    b = _record(project, config(tmp_path_factory.mktemp("b")))
+    assert a["config_hash"] == b["config_hash"]
+
+
 def test_baseline_gate(project, capsys):
     base = str(project.root / "base.json")
     assert project("retriever: bm25\n", "--output", base) == 0

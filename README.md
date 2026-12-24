@@ -123,8 +123,9 @@ ragi eval bm25.yaml --dataset byo --qrels golden.json --baseline baseline.json  
 
 A metric regresses when the whole 95% confidence interval of its paired change is below zero. Small
 sets rarely reach that, so add `--max-drop 0.05` to also fail on any larger drop in the mean. The
-record holds the resolved config without secrets, corpus and dataset hashes, versions, and scores per
-hashed query. If the dataset, corpus or settings change, record a new baseline.
+record holds the resolved config without secrets or file locations, corpus and dataset hashes,
+versions, and scores per hashed query. If the dataset, corpus or settings change, record a new
+baseline.
 
 ### Embeddings and strict evals
 

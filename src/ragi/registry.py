@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from ragi.types import Chunk
 
 from ragi.fallback import fallback
-from ragi.provenance import PipelineInfo, hash_corpus, redact
+from ragi.provenance import PipelineInfo, hash_corpus, recorded_config
 
 _logger = logging.getLogger(__name__)
 
@@ -480,7 +480,7 @@ def build_pipeline(
                 score_threshold=rerank_conf.get("score_threshold"),
             )
 
-    retriever.pipeline_info = PipelineInfo(redact(_with_defaults(conf)), hash_corpus(texts))
+    retriever.pipeline_info = PipelineInfo(recorded_config(_with_defaults(conf)), hash_corpus(texts))
     return retriever
 
 
