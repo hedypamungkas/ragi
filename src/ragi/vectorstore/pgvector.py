@@ -110,6 +110,8 @@ class PgvectorStore(BaseVectorStore):
 
     def _create_table(self, dim: int) -> None:
         with self._conn.transaction(), self._conn.cursor() as cur:
+            # IF NOT EXISTS still fails when two processes create the table at the same moment.
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ragi {self._table}",))
             cur.execute(
                 f"CREATE TABLE IF NOT EXISTS {self._table} ("
                 "id text PRIMARY KEY, "
@@ -123,7 +125,7 @@ class PgvectorStore(BaseVectorStore):
         self.create_index()
 
     def create_index(self) -> None:
-        """Add an HNSW index. Runs by itself for a table ragi creates.
+        """Add an HNSW index, unless the table has one. Runs by itself for a table ragi creates.
 
         Call it once for a table from an earlier version. It blocks writes while it builds.
         """
@@ -134,11 +136,21 @@ class PgvectorStore(BaseVectorStore):
             return
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
+                cur.execute(f"LOCK TABLE {self._table} IN SHARE ROW EXCLUSIVE MODE")  # one process at a time
+                cur.execute(
+                    "SELECT 1 FROM pg_index WHERE indrelid = to_regclass(%s) AND indisvalid AND indpred IS NULL "
+                    "AND pg_get_indexdef(indexrelid) ~ 'USING hnsw \\(embedding [^ ]*vector_cosine_ops\\)'",
+                    (self._table,),
+                )
+                if cur.fetchone():
+                    return
                 cur.execute(f"CREATE INDEX ON {self._table} USING hnsw (embedding vector_cosine_ops)")
         except psycopg.Error as exc:  # type: ignore[union-attr]  # pgvector before 0.5 has no HNSW
             _logger.warning("pgvector: could not create an index (%s); searches scan the table", exc)
 
     def _stored(self, ids: list[str] | None) -> dict[str, StoredRow]:
+        if self._dim is None:  # another process may have created the table since this store was opened
+            self._dim = self._table_dim()
         if self._dim is None:
             return {}
         sql = (

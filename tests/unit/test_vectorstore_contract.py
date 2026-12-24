@@ -8,7 +8,9 @@ from __future__ import annotations
 import importlib.util
 import math
 import os
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -421,3 +423,58 @@ def test_sync_is_off_unless_the_config_names_the_corpus(tmp_path, sync, expected
     assert (retriever._sync, retriever._replace_unmarked) == (expected, False)
     with pytest.raises(ValueError, match="must be a name"):
         ragi.build_pipeline({**config, "vectorstore": {"backend": "memory", "sync": True}}, embedder=Embedder())
+
+
+def test_sync_refuses_a_source_that_can_be_incomplete(monkeypatch):
+    def fetch(*args):
+        raise AssertionError("fetched")
+
+    monkeypatch.setattr("ragi.ingest.sources.fetch_firecrawl_entry", fetch)
+    config = {
+        "chunker": "paragraph",
+        "retriever": "vectorstore",
+        "vectorstore": {"backend": "memory", "sync": "docs"},
+        "documents": ["a.md", {"source": "Firecrawl", "url": "https://example.com"}],
+    }
+    with pytest.raises(ValueError, match="cannot be used with a firecrawl source"):
+        ragi.build_pipeline(config, embedder=Embedder())
+
+
+@pytest.mark.parametrize("backend", PERSISTENT[1:])
+async def test_create_index_builds_one_index(make, backend):
+    store = make(backend)
+    await store.add([chunk("a_c0", "north")])
+    store.create_index()
+    make(backend).create_index()
+
+    def indexes():
+        sql = "SELECT count(*) FROM pg_indexes WHERE tablename = %s AND indexdef LIKE '%%hnsw%%'"
+        return store._conn.execute(sql, (store._table,)).fetchone()[0]
+
+    assert indexes() == 1
+    store._conn.execute(f"DROP INDEX {store._table}_embedding_idx")
+    assert indexes() == 0
+    store.create_index()
+    assert indexes() == 1
+
+
+@pytest.mark.parametrize("backend", PERSISTENT[1:])
+def test_several_workers_can_create_the_table_at_once(make, backend):
+    stores = [make(backend) for _ in range(6)]
+    start = threading.Barrier(len(stores))
+
+    def create(store):
+        start.wait()
+        store._create_table(2)
+
+    with ThreadPoolExecutor(len(stores)) as pool:
+        list(pool.map(create, stores))
+
+
+@pytest.mark.parametrize("backend", PERSISTENT)
+async def test_sync_sees_rows_written_after_the_store_was_opened(make, backend):
+    first, second = make(backend), make(backend)
+    await sync(first, chunk("a_c0", "north"), corpus="first")
+    with pytest.raises(ValueError, match="another corpus"):
+        await sync(second, chunk("a_c0", "south"), corpus="second")
+    assert await texts(first) == ["north"]

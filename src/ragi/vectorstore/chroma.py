@@ -17,6 +17,7 @@ created by earlier versions with Chroma's default L2. Filters behave like
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
 import re
 from collections.abc import Iterable, Iterator
@@ -128,6 +129,19 @@ def _require_own_settings(collection: Any, name: str) -> None:
         )
 
 
+def _open_or_create(client: Any, name: str) -> Any:
+    """Open the collection, or create it with cosine distance. An existing one keeps its distance setting."""
+    with contextlib.suppress(Exception):  # "not found" has a different type in each chromadb version
+        return client.get_collection(name=name, embedding_function=None)
+    try:
+        return client.create_collection(name=name, metadata={"hnsw:space": "cosine"}, embedding_function=None)
+    except Exception as error:
+        try:  # another process may have created it in the meantime
+            return client.get_collection(name=name, embedding_function=None)
+        except Exception:  # noqa: BLE001
+            raise error from None
+
+
 def _number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -191,12 +205,7 @@ class ChromaVectorStore(BaseVectorStore):
             client.get_max_batch_size() if hasattr(client, "get_max_batch_size") else client.max_batch_size
         )
         # ragi always supplies embeddings, so the collection needs no embedding function.
-        try:  # an existing collection keeps its distance setting
-            self._collection = client.get_collection(name=collection, embedding_function=None)
-        except Exception:  # noqa: BLE001 - "not found" has a different type in each chromadb version
-            self._collection = client.create_collection(
-                name=collection, metadata={"hnsw:space": "cosine"}, embedding_function=None
-            )
+        self._collection = _open_or_create(client, collection)
         _require_own_settings(self._collection, collection)
         self._warned_about_distance = False
 

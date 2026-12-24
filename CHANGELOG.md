@@ -18,6 +18,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     A number in a filter no longer matches the same digits stored as text.
   - Adding a chunk twice to the in-memory or FAISS store no longer duplicates it.
   - An existing pgvector table can be searched before anything is added.
+  - Several processes can create the same pgvector table at once.
 - **Documents with the same file name no longer replace each other in the index** (#7).
   `team_a/notes.md` and `team_b/notes.md` both had the ID `notes`, so one was scored with the other's
   text, a `metadata_filter` could return the wrong one, and citations looked the same.
@@ -91,6 +92,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     from `add` or from another tool are kept and reported; set `replace_unmarked: true` once to replace
     or delete them.
   - It deletes nothing if a document cannot be read or a chunk cannot be embedded.
+  - It cannot be combined with a `firecrawl` source, because a crawl can return fewer pages than the site has.
   - Without `sync`, Chroma keeps the old row of an edited document and reports it; pgvector replaces it.
 - Persistent stores embed only new or changed chunks. A different embedding model counts as a change.
 - pgvector tables created by ragi get an HNSW index. For an existing table, call `create_index()` once.

@@ -103,3 +103,15 @@ def test_versions_that_build_settings_on_open_are_refused(monkeypatch, version, 
     else:
         with pytest.raises(LLMInvalidRequestError, match="not supported"):
             chroma._require_chroma()
+
+
+def test_the_original_error_is_raised_when_opening_fails_for_good():
+    def get_collection(**kwargs):
+        raise ValueError("not found")
+
+    def create_collection(**kwargs):
+        raise RuntimeError("disk full")
+
+    client = types.SimpleNamespace(get_collection=get_collection, create_collection=create_collection)
+    with pytest.raises(RuntimeError, match="disk full"):
+        chroma._open_or_create(client, "docs")

@@ -46,6 +46,8 @@ The lib has **zero `koboi.*` imports** — it's a clean extraction. Framework ob
   needs a name for the corpus and marks its rows with it. It only replaces and deletes rows with that
   mark; `replace_unmarked: true` also replaces and deletes rows without any mark, for example those of
   ragi 1.1.0. It deletes nothing if a document cannot be read or a chunk cannot be embedded.
+  The config refuses `sync` with a `firecrawl` source, because a crawl can return fewer pages than the
+  site has. If you call `store.sync()` yourself, pass every chunk of the corpus.
 - `Reranker` / `Scorer` / `Chunker` / `Parser`.
 
 ## Registry + `build_pipeline`

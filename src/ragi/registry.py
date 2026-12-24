@@ -493,6 +493,13 @@ def build_pipeline(
     sync = store_conf.get("sync") or None
     if sync is not None and not isinstance(sync, str):
         raise ValueError("vectorstore.sync must be a name for this corpus, e.g. 'sync: handbook'")
+    if sync and any(
+        isinstance(e, dict) and (e.get("source") or "").lower() == "firecrawl" for e in conf.get("documents") or []
+    ):
+        raise ValueError(
+            "vectorstore.sync cannot be used with a firecrawl source: a crawl can return fewer pages than the site "
+            "has, and sync would delete the rows of the missing ones"
+        )
     # Syncing deletes the rows of missing documents, so a document that cannot be read must stop the build.
     with strict() if sync else nullcontext():
         _, all_chunks = _load_documents(conf, embedder, texts)
