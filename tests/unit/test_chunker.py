@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+import ragi
 from ragi.ingest import chunker
 from ragi.ingest.chunker import (
     FixedSizeChunker,
@@ -147,6 +148,23 @@ class TestSemanticChunker:
         assert len(chunks) == 1 and chunks[0].content
         # Fail-soft must be observable: the degradation emits a warning (not silent).
         assert any("degrading to sentence chunking" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize(
+        "vecs",
+        [
+            [[1.0, 0.0], None, [1.0, 0.0]],  # one sentence failed
+            [[1.0, 0.0]],  # too few vectors: the other sentences used to be dropped
+            [[1.0, 0.0]] * 4,  # too many: no telling which vector belongs to which sentence
+        ],
+    )
+    def test_partial_embeddings_keep_all_text_and_raise_in_strict_mode(self, vecs, caplog):
+        ch = SemanticChunker(_FakeEmbedder(vecs), max_chunk_size=800)
+        with caplog.at_level("WARNING"):
+            chunks = ch.chunk(_doc("Alpha one. Beta two. Gamma three."))
+        assert " ".join(c.content for c in chunks) == "Alpha one. Beta two. Gamma three."
+        assert any("SemanticChunker" in r.message for r in caplog.records)
+        with ragi.strict(), pytest.raises(ragi.FallbackError, match="SemanticChunker"):
+            ch.chunk(_doc("Alpha one. Beta two. Gamma three."))
 
     def test_merges_similar_adjacent_sentences(self):
         # identical vectors -> cosine 1.0 >= default threshold -> merged into one group

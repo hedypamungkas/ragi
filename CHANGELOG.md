@@ -24,6 +24,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The CLI can run embedding and rewrite stacks.** It never built an embedder or chat client, so
   `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
 - `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
+- The semantic chunker no longer drops text when the embedder returns fewer vectors than sentences.
+  Missing vectors are now reported, and raise in `ragi.strict()`.
 - `custom_modules:` in a config is loaded, as documented.
 - **nDCG counts every gold needle.** The ideal ranking used only the relevant chunks that were
   retrieved, so finding 1 of 2 gold items could score `1.0`. Multi-needle scores will drop; a
