@@ -8,6 +8,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+
 ### Fixed
 - **Mode B no longer reports false passes.** Scorers returned a perfect `1.0` when they could not
   measure anything: LLM outage, unparseable judge reply, no reference answer, in-scope query for
@@ -44,6 +46,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   addresses. To keep fetching from a trusted internal server, set the new `RAGI_SSRF_ALLOW`
   environment variable (see `.github/SECURITY.md`). It also permits private ranges that were
   always blocked before, but never link-local or metadata addresses.
+- The Chroma vector store refuses a collection whose stored settings name an embedding function that
+  ragi did not set, and chromadb 1.0.0 to 1.0.11. Collections made by ragi 1.0.1 keep working. New
+  collections store no embedding function, because ragi always supplies the embeddings.
 
 ### Changed
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.

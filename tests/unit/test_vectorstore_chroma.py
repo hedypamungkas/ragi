@@ -19,7 +19,7 @@ def clients(monkeypatch):
     def make(kind):
         def factory(**kwargs):
             built.append((kind, kwargs))
-            return types.SimpleNamespace(get_or_create_collection=lambda name: name)
+            return types.SimpleNamespace(get_or_create_collection=lambda name, embedding_function: name)
 
         return factory
 
