@@ -110,7 +110,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 def cmd_eval(args: argparse.Namespace) -> int:
     from ragi.eval.record import compare_to_baseline, format_baseline, load_record, make_record, write_record
-    from ragi.eval.runner import StandaloneEvalRunner, format_report
+    from ragi.eval.runner import StandaloneEvalRunner, format_report, unscored_metrics
 
     if args.max_drop is not None and not args.baseline:
         raise SystemExit("ERROR: --max-drop needs --baseline")
@@ -136,6 +136,10 @@ def cmd_eval(args: argparse.Namespace) -> int:
         deltas = compare_to_baseline(record, baseline, max_drop=args.max_drop)
         print(format_baseline(deltas))
         failed = failed or any(d.regressed for d in deltas)
+    if unscored := unscored_metrics(report):
+        names, error = ", ".join(unscored), next(iter(unscored.values()))
+        print(f"ERROR: every case failed, so there is no score for {names}. First error: {error}", file=sys.stderr)
+        failed = failed or not args.allow_fallback
     return 1 if failed else 0
 
 

@@ -88,6 +88,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
   provider failure, unknown component or config key, missing document path. `--allow-fallback`
   restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
+  - `--mode end_to_end` exits 1 when errors, such as a wrong `--chat-model`, leave a generation metric
+    without any score. If only some queries failed, the run counts and the report says how many.
+  - `--baseline` names metrics it cannot compare, and says when some baseline cases have no score now.
+  - `ragi compare` leaves out queries without a gold passage instead of scoring them 0, like `ragi eval`.
 - **`ragi serve` and `build_pipeline()` also act on `embedder:`, `chat:` and `custom_modules:` now.**
   An existing config with these sections can start making paid API calls and importing code. Only use
   config files you trust.

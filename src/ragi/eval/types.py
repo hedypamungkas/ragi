@@ -136,3 +136,4 @@ class ComparisonReport:
     ci_low: float  # bootstrap CI on the paired delta
     ci_high: float
     significant: bool  # CI excludes 0
+    n_na: int = 0  # queries without a gold passage, left out

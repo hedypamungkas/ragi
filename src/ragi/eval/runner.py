@@ -168,6 +168,20 @@ def _provenance(retriever: Retriever, qrels: list[GoldenQrel], settings: dict) -
     }
 
 
+def unscored_metrics(report: EvalReport) -> dict[str, str]:
+    """``{metric: first error}`` for generation metrics that errors left without any score.
+
+    A metric that applies to no case (``na``) is not listed.
+    """
+    out = {}
+    for name in report.settings.get("scorers") or []:
+        summary = report.aggregate[name]
+        if summary.n == 0 and summary.n_error:
+            errors = (s.reason for c in report.per_case for s in c.scores if s.name == name and s.status == "error")
+            out[name] = next(errors, "")
+    return out
+
+
 def format_report(report: EvalReport, *, show_cases: int = 0) -> str:
     """Human-readable eval report (metrics + bootstrap CI + rubric verdict)."""
     lines = [
@@ -281,7 +295,7 @@ class EndToEndEvalRunner:
                 per_metric[s.name].append(s)
                 scores.append(s)
 
-            answer = await self._generate(qrel.query, context_str)
+            answer, failure = await self._generate(qrel.query, context_str)
             case = EvalCase(
                 query=qrel.query,
                 gold_needles=qrel.gold_needles,
@@ -292,7 +306,7 @@ class EndToEndEvalRunner:
             for sc in self.scorers:
                 s = await sc.score(case, answer or "", {"rag_results": ctx_dicts})
                 if answer is None and s.status != "na":  # NA dimensions stay NA without an answer
-                    s = EvalScore.error(sc.name, "generation failed")
+                    s = EvalScore.error(sc.name, f"generation failed: {failure}")
                 per_metric[s.name].append(s)
                 scores.append(s)
             per_case.append(CaseResult(query=qrel.query, retrieved_doc_ids=doc_ids, scores=scores))
@@ -319,12 +333,13 @@ class EndToEndEvalRunner:
             **_provenance(retriever, qrels, settings),
         )
 
-    async def _generate(self, query: str, context_str: str) -> str | None:
-        """Generate an answer; ``None`` when the call failed (the case is reported as an error)."""
+    async def _generate(self, query: str, context_str: str) -> tuple[str | None, str]:
+        """``(answer, "")``, or ``(None, why)`` when the call failed (the case is reported as an error)."""
         try:
-            return await self._chat.complete(
+            answer = await self._chat.complete(
                 [{"role": "user", "content": self._prompt.format(context=context_str, query=query)}]
             )
+            return answer, ""
         except Exception as exc:  # noqa: BLE001 -- never crash the eval; report the case as an error
             _logger.warning("generation failed (case excluded as an error): %s", exc)
-            return None
+            return None, str(exc)
