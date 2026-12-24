@@ -8,6 +8,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+**Read this before upgrading from 1.x:**
+- An existing config with `embedder:`, `chat:` or `custom_modules:` can start making paid API calls and
+  importing code in `ragi serve` and `build_pipeline()`.
+- `top_k` defaults to 5 in every retriever. Pass `top_k=3` to keep the old number of passages.
+- Files in subfolders get new document IDs, so an index saved in Chroma or pgvector keeps old rows
+  beside the new ones until you use a new collection or `sync`.
+- Chroma scores change, so set score thresholds again. nDCG can drop, so run eval baselines again.
+- Custom embedders need `embed_batch`.
+
 ### Fixed
 - **Vector stores behave the same in every backend**, checked by one shared test suite.
   - Chroma scores are cosine similarity. They were computed from an L2 distance. New collections use
@@ -107,6 +118,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal
+- CI no longer uploads coverage to Codecov. The 90% limit is still enforced by pytest.
 - The `extras` job runs the vector-store tests against real Chroma, FAISS and pgvector.
 - CI audits the dependencies of every optional extra. Known advisories without a fixed release are
   listed, with reasons and a review date, in `.github/SECURITY.md`.

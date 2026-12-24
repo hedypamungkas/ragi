@@ -255,6 +255,10 @@ v0.5 is the **capstone** — all 5 roadmap slices shipped. **v1.0** then added t
 CI gates (ruff / format / coverage / bandit / pip-audit), packaging, and dev docs. See
 [CHANGELOG.md](CHANGELOG.md).
 
+**v2.0** makes evals fail instead of measuring a stack that did not run, makes all vector stores behave the
+same, and adds `sync` to keep a saved index up to date. Some defaults, scores and document IDs changed:
+read the [changelog](CHANGELOG.md) before upgrading from 1.x.
+
 ## Design
 
 - **Framework-agnostic by Protocol, not inheritance** — adapt any framework's objects.
