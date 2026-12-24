@@ -41,6 +41,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
   provider failure, unknown component or config key, missing document path. `--allow-fallback`
   restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
+- **`ragi serve` and `build_pipeline()` also act on `embedder:`, `chat:` and `custom_modules:` now.**
+  An existing config with these sections can start making paid API calls and importing code. Only use
+  config files you trust.
 - Semantic/hybrid retrieval calls `embed_batch` on the embedder, which the `EmbeddingClient`
   protocol already required. Custom embedders with only `embed` must add it, and need a
   `cache_key` string to share vectors between instances or persist them to disk.

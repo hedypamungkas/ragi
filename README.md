@@ -126,6 +126,9 @@ embedder:
   # api_key_env: MY_GATEWAY_KEY  # variable that holds the key; default OPENAI_API_KEY
 ```
 
+**Only run config files you trust.** `custom_modules:` imports Python code, and `base_url` with
+`api_key_env` decides which environment variable is sent as the key, and to which server.
+
 `ragi eval`, `compare` and `ingest` fail if part of the stack cannot run: a missing key, an
 unreachable provider, or a misspelt name or option. Otherwise you would get a score for a different
 stack. Pass `--allow-fallback` to continue with a warning. `ragi serve` and the library stay
