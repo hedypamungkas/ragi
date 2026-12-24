@@ -141,6 +141,17 @@ embedder:
   # api_key_env: MY_GATEWAY_KEY  # variable that holds the key; default OPENAI_API_KEY
 ```
 
+If `chat:` names no model, ragi uses `gpt-6-luna` with `reasoning_effort: none`. Name a model that your
+gateway has if you set `base_url`. By default ragi sends `temperature: 0`, which some reasoning models
+reject; `temperature: null` leaves it out:
+
+```yaml
+chat:
+  model: my-reasoning-model
+  temperature: null
+  reasoning_effort: low
+```
+
 **Only run config files you trust.** `custom_modules:` imports Python code, and `base_url` with
 `api_key_env` decides which environment variable is sent as the key, and to which server.
 
@@ -223,6 +234,9 @@ hallucinated), correct, and does it abstain on out-of-scope queries?
 OPENAI_API_KEY=... ragi eval configs/bm25_rerank.yaml --dataset msmarco --mode end_to_end -n 120
 ```
 
+The chat model is `gpt-6-luna`; choose another with `--chat-model`. For a model that rejects
+`temperature`, add `--chat-temperature omit`, and set `--chat-reasoning-effort` if it needs one.
+
 Faithfulness uses **NLI claim-decomposition** (decompose the answer into atomic claims, NLI-check
 each vs the retrieved context → coverage ratio) — not RAGAS, which stalls on OpenAI-compatible
 gateways. Production targets: faithfulness ≥ 0.8, answer-correctness ≥ 0.75. The full **9-dimension
@@ -254,6 +268,10 @@ merge), **s3/firecrawl** sources (`[rag-cloud]`), and **OpenAI/Claude SDK tool-c
 v0.5 is the **capstone** — all 5 roadmap slices shipped. **v1.0** then added the trust layer:
 CI gates (ruff / format / coverage / bandit / pip-audit), packaging, and dev docs. See
 [CHANGELOG.md](CHANGELOG.md).
+
+**v2.0** makes evals fail instead of measuring a stack that did not run, makes all vector stores behave the
+same, and adds `sync` to keep a saved index up to date. Some defaults, scores and document IDs changed:
+read the [changelog](CHANGELOG.md) before upgrading from 1.x.
 
 ## Design
 

@@ -8,6 +8,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+**Read this before upgrading from 1.x:**
+- An existing config with `embedder:`, `chat:` or `custom_modules:` can start making paid API calls and
+  importing code in `ragi serve` and `build_pipeline()`.
+- `top_k` defaults to 5 in every retriever. Pass `top_k=3` to keep the old number of passages.
+- Files in subfolders get new document IDs, so an index saved in Chroma or pgvector keeps old rows
+  beside the new ones until you use a new collection or `sync`.
+- Chroma scores change, so set score thresholds again. nDCG can drop, so run eval baselines again.
+- Custom embedders need `embed_batch`.
+- The default chat model changes. With your own gateway (`base_url` or `OPENAI_BASE_URL`), name a model.
+
 ### Fixed
 - **Vector stores behave the same in every backend**, checked by one shared test suite.
   - Chroma scores are cosine similarity. They were computed from an L2 distance. New collections use
@@ -63,6 +75,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed
+- **The default chat model is `gpt-6-luna`** with `reasoning_effort: none`. OpenAI shuts down the old
+  default, `gpt-4o-mini`, on 14 January 2027. If you use your own gateway and named no model, ragi now
+  asks it for `gpt-6-luna`. To keep the old model, set `model: gpt-4o-mini` under `chat:`, or pass
+  `--chat-model gpt-4o-mini` to `ragi eval --mode end_to_end`. Requests to a named model do not change.
 - **A document without usable text is reported**, and raises in `ragi.strict()`, which `ragi eval` uses:
   a scanned PDF, a file whose parser fails, or a PDF or DOCX without the `[parsers]` extra. It was
   skipped with an info message, or its raw PDF bytes were indexed. Empty files are still skipped
@@ -77,6 +93,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
   provider failure, unknown component or config key, missing document path. `--allow-fallback`
   restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
+  - `--mode end_to_end` exits 1 when errors, such as a wrong `--chat-model`, leave a generation metric
+    without any score. If only some queries failed, the run counts and the report says how many.
+  - `--baseline` names metrics it cannot compare, and says when some baseline cases have no score now.
+  - `ragi compare` leaves out queries without a gold passage instead of scoring them 0, like `ragi eval`.
 - **`ragi serve` and `build_pipeline()` also act on `embedder:`, `chat:` and `custom_modules:` now.**
   An existing config with these sections can start making paid API calls and importing code. Only use
   config files you trust.
@@ -104,9 +124,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   locations, corpus and dataset hashes, versions and per-query scores (queries are stored as hashes).
 - `ragi eval --baseline FILE [--max-drop X]` exits 1 when a metric drops significantly against a
   record of the same dataset, corpus and settings.
+- `temperature` and `reasoning_effort` under `chat:`, and `--chat-temperature` / `--chat-reasoning-effort`
+  for `ragi eval --mode end_to_end`. `temperature: null` or `omit` leaves the field out of the request.
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal
+- CI no longer uploads coverage to Codecov. The 90% limit is still enforced by pytest.
 - The `extras` job runs the vector-store tests against real Chroma, FAISS and pgvector.
 - CI audits the dependencies of every optional extra. Known advisories without a fixed release are
   listed, with reasons and a review date, in `.github/SECURITY.md`.

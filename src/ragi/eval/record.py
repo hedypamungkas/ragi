@@ -101,6 +101,7 @@ class MetricDelta:
     n: int
     regressed: bool
     reason: str = ""
+    note: str = ""  # what the comparison leaves out although the metric did not regress
 
 
 def compare_to_baseline(
@@ -127,18 +128,20 @@ def compare_to_baseline(
     for metric in baseline["metrics"]:
         scored = [i for i, scores in before.items() if _is_number(scores.get(metric))]
         if not scored:
+            out.append(MetricDelta(metric, 0.0, 0.0, 0.0, 0, False, note="the baseline has no score"))
             continue
         deltas = [after[i][metric] - before[i][metric] for i in scored if _is_number(after[i].get(metric))]
         ci = bootstrap_ci(deltas, bounds=(-1.0, 1.0))
         lost = len(scored) - len(deltas)
         reason = ""
+        note = f"{lost} of {len(scored)} baseline cases could not be scored" if lost else ""
         if lost / len(scored) > MAX_ERROR_RATE:
-            reason = f"{lost} of {len(scored)} baseline cases could not be scored"
+            reason, note = note, ""
         elif ci.upper < 0:
             reason = "significant drop"
         elif max_drop is not None and -ci.mean > max_drop:
             reason = f"mean dropped by more than {max_drop:g}"
-        out.append(MetricDelta(metric, ci.mean, ci.lower, ci.upper, len(deltas), bool(reason), reason))
+        out.append(MetricDelta(metric, ci.mean, ci.lower, ci.upper, len(deltas), bool(reason), reason, note))
     return out
 
 
@@ -149,6 +152,11 @@ def _is_number(value: object) -> bool:
 def format_baseline(deltas: list[MetricDelta]) -> str:
     lines = ["=== Baseline comparison (paired, current - baseline) ==="]
     for d in deltas:
+        if d.n == 0:
+            why = f"REGRESSED: {d.reason}" if d.regressed else f"not compared: {d.note}"
+            lines.append(f"{d.metric:<22} {'n/a':>7} n=0  {why}")
+            continue
         verdict = f"REGRESSED: {d.reason}" if d.regressed else "ok"
+        verdict += f" ({d.note})" if d.note else ""
         lines.append(f"{d.metric:<22} {d.delta:>+7.3f} [{d.ci_low:+.3f}, {d.ci_high:+.3f}] n={d.n}  {verdict}")
     return "\n".join(lines)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import random
 from typing import TYPE_CHECKING
 
+from ragi.errors import EvalError
 from ragi.eval.ci import bootstrap_ci
 from ragi.eval.metrics import compute_ranking_metric
 from ragi.eval.types import ComparisonReport, GoldenDataset
@@ -38,11 +39,16 @@ async def compare(
     if n is not None and 0 < n < len(qrels):
         qrels = random.Random(seed).sample(qrels, n)  # nosec B311 - seeded eval subsampling, reproducible not cryptographic
 
+    # Like `ragi eval`: a query without a gold passage has no ranking score, so it is not counted as 0.
+    scorable = [q for q in qrels if any(q.gold_needles)]
+    if not scorable:
+        raise EvalError("cannot compare: no query has a gold passage (gold_needles)")
+
     values_a: list[float] = []
     values_b: list[float] = []
     deltas: list[float] = []
 
-    for qrel in qrels:
+    for qrel in scorable:
         ra = await retriever_a.retrieve(qrel.query, top_k=k)
         rb = await retriever_b.retrieve(qrel.query, top_k=k)
         va = compute_ranking_metric(metric, [r.chunk.content for r in ra], qrel.gold_needles, k)
@@ -58,21 +64,23 @@ async def compare(
     return ComparisonReport(
         metric=metric,
         k=k,
-        n=len(qrels),
+        n=len(scorable),
         mean_a=round(mean_a, 3),
         mean_b=round(mean_b, 3),
         delta=round(mean_b - mean_a, 3),
         ci_low=round(ci.lower, 3),
         ci_high=round(ci.upper, 3),
         significant=significant,
+        n_na=len(qrels) - len(scorable),
     )
 
 
 def format_comparison(report: ComparisonReport, *, name_a: str = "A", name_b: str = "B") -> str:
     direction = "improvement" if report.delta > 0 else ("regression" if report.delta < 0 else "no change")
     verdict = "SIGNIFICANT" if report.significant else "not significant"
+    left_out = f"  ({report.n_na} without a gold passage left out)" if report.n_na else ""
     return (
-        f"=== A/B comparison  metric={report.metric}@{report.k}  n={report.n} ===\n"
+        f"=== A/B comparison  metric={report.metric}@{report.k}  n={report.n}{left_out} ===\n"
         f"  {name_a} mean = {report.mean_a:.3f}\n"
         f"  {name_b} mean = {report.mean_b:.3f}\n"
         f"  delta ({name_b} - {name_a}) = {report.delta:+.3f}  "
