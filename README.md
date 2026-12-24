@@ -18,10 +18,11 @@ OpenAI / Claude SDK, v0, …).
 
 ## Why
 
-Every existing RAG library is **build-first, eval-as-afterthought** and locks you into
-its framework. ragi closes the loop the other way: eval is the spine, the stack
-is portable, and a **lexical-only baseline runs the entire closed loop with zero API
-key** — measure your retrieval quality for free *before* paying for embeddings.
+RAG frameworks such as LlamaIndex and Haystack ship evaluation components too. ragi is a small
+toolkit built around that step: the same config you measure is the one you compare, gate in CI and
+serve, and the tuned stack is portable to other agent frameworks. A **lexical-only baseline runs the
+retrieval loop with zero API key** — measure your retrieval quality for free *before* paying for
+embeddings.
 
 Reproducible baselines on a real MS MARCO golden set (built locally via one script;
 HF-cached, license-light): BM25 recall@10 ≈ **0.82–0.90** lexical, climbing to **~0.98**
@@ -100,6 +101,19 @@ results = asyncio.run(retriever.retrieve("how do refunds work", top_k=5))
 print(results[0].chunk.content)
 ```
 
+### Draft a golden set from your documents
+
+```bash
+OPENAI_API_KEY=... ragi make-qrels bm25.yaml --out drafts.json -n 20   # at most 40 model calls
+ragi review-qrels drafts.json                                          # accept, edit or reject each one
+ragi eval bm25.yaml --dataset byo --qrels drafts.json
+```
+
+This sends the sampled passages to the model you configure. Each draft needs an exact quote from its
+passage, is marked `provenance: llm`, and **counts as gold only after a person accepts it**. Drafted
+questions tend to reuse the passage's words, which favours keyword search. Add real user questions
+before you compare lexical with semantic stacks.
+
 ### Catch regressions in CI
 
 ```bash
@@ -109,8 +123,9 @@ ragi eval bm25.yaml --dataset byo --qrels golden.json --baseline baseline.json  
 
 A metric regresses when the whole 95% confidence interval of its paired change is below zero. Small
 sets rarely reach that, so add `--max-drop 0.05` to also fail on any larger drop in the mean. The
-record holds the resolved config without secrets, corpus and dataset hashes, versions, and scores per
-hashed query. If the dataset, corpus or settings change, record a new baseline.
+record holds the resolved config without secrets or file locations, corpus and dataset hashes,
+versions, and scores per hashed query. If the dataset, corpus or settings change, record a new
+baseline.
 
 ### Embeddings and strict evals
 

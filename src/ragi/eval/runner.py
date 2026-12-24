@@ -128,7 +128,7 @@ def _provenance(retriever: Retriever, qrels: list[GoldenQrel], settings: dict) -
     info = getattr(retriever, "pipeline_info", None)
     dataset_hash = hash_json([asdict(q) for q in qrels])
     corpus_hash = info.corpus_hash if info else None
-    stack = info.hashed_config() if info else type(retriever).__name__
+    stack = info.config if info else type(retriever).__name__
     return {
         "config_hash": hash_json([stack, corpus_hash, dataset_hash, settings]),
         "config": info.config if info else None,

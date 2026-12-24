@@ -18,6 +18,7 @@ import json
 import logging
 from pathlib import Path
 
+from ragi.errors import EvalError
 from ragi.eval.types import GoldenDataset, GoldenQrel
 from ragi.types import Chunk
 
@@ -39,6 +40,28 @@ def _qrel_from_dict(d: dict) -> GoldenQrel:
     )
 
 
+def is_reviewed(item: dict) -> bool:
+    """Whether an entry may count as gold.
+
+    Hand-written entries carry neither field and always count. A generated one (``review`` or an
+    LLM ``provenance``) counts only once a person has accepted it.
+    """
+    provenance = item.get("provenance")
+    generated = isinstance(provenance, dict) and provenance.get("source") == "llm"
+    if item.get("review") in (None, ""):
+        return not generated
+    return item["review"] == "accepted"
+
+
+def _reviewed(items: list[dict], path: Path) -> list[dict]:
+    kept = [item for item in items if is_reviewed(item)]
+    if len(kept) < len(items):
+        _logger.warning("%s: ignoring %d queries that no person accepted", path, len(items) - len(kept))
+        if not kept:
+            raise EvalError(f"{path} has no reviewed queries. Run: ragi review-qrels {path}")
+    return kept
+
+
 def load_dataset_json(path: str | Path) -> GoldenDataset:
     """Load a golden dataset from a JSON file.
 
@@ -50,7 +73,7 @@ def load_dataset_json(path: str | Path) -> GoldenDataset:
     path = Path(path)
     with path.open(encoding="utf-8") as fh:
         data = json.load(fh)
-    qrels = [_qrel_from_dict(q) for q in data.get("qrels", [])]
+    qrels = [_qrel_from_dict(q) for q in _reviewed(data.get("qrels", []), path)]
     return GoldenDataset(
         name=data.get("name", path.stem),
         qrels=qrels,
@@ -63,7 +86,7 @@ def load_dataset_csv(path: str | Path, *, name: str | None = None, corpus_dir: s
     path = Path(path)
     qrels: list[GoldenQrel] = []
     with path.open(encoding="utf-8", newline="") as fh:
-        for row in csv.DictReader(fh):
+        for row in _reviewed(list(csv.DictReader(fh)), path):
             needles_raw = row.get("gold_needles") or row.get("needles") or ""
             qrels.append(
                 GoldenQrel(
