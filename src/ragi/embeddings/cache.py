@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 # Only signatures with this prefix go to disk. Bump it when the signature changes: older entries
-# (e.g. 1.0.x ones, which did not record the model) are then ignored and dropped on the next save.
+# (1.1.0 and earlier, which did not record the model) are then ignored and dropped on the next save.
 _DISK_PREFIX = "v2:"
 
 

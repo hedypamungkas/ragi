@@ -1,0 +1,34 @@
+name: macOS tests
+
+# Shared by ci.yml and release.yml (one version) and nightly.yml (all versions), so every pull
+# request also exercises the file the release depends on.
+on:
+  workflow_call:
+    inputs:
+      python-versions:
+        description: JSON list of Python versions
+        type: string
+        default: '["3.10", "3.11", "3.12", "3.13"]'
+      report-only:
+        description: Leave the verdict to the caller. Only for nightly.yml, which checks every job itself.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python-versions) }}
+    runs-on: macos-latest
+    continue-on-error: ${{ inputs.report-only }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e ".[dev]"
+      - run: pytest

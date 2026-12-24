@@ -1,0 +1,30 @@
+name: Nightly macOS
+
+on:
+  schedule:
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    uses: ./.github/workflows/macos-tests.yml
+    with:
+      report-only: true
+
+  # Red for every problem except a job that GitHub never gave a runner; that is a warning.
+  verdict:
+    needs: macos
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check_macos_jobs.py --expected 4
+        env:
+          GH_TOKEN: ${{ github.token }}

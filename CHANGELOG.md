@@ -9,6 +9,40 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Fixed
+- **Embedding cache is keyed by model** (#10). Comparing two embedding models in one process, or
+  switching model with an on-disk cache, silently reused the first model's vectors. On-disk caches
+  written by 1.1.0 or earlier are ignored, so the corpus is **re-embedded once** after upgrading.
+- **Corpus embedding is batched** (#15): up to 128 texts or 200,000 characters per request instead
+  of one request per chunk. `OpenAIEmbeddingClient.embed_batch` applies the same limits.
+- A query vector whose dimension differs from the corpus falls back to keyword retrieval with a
+  warning; it used to be truncated and scored.
+- **`--corpus` and a dataset's `corpus_dir` are honoured** by `ragi eval` / `ragi compare`; both were
+  ignored. Precedence: `--corpus`, then the dataset's `corpus_dir` if it exists, then the config's
+  `documents`. **`--dataset tydi-id` with an MS MARCO config now searches the TyDi corpus.**
+- README quickstart works from a plain `pip install` and is executed in CI. Selecting `msmarco` or
+  `tydi-id` before building it now explains how to build it.
+- **The CLI can run embedding and rewrite stacks.** It never built an embedder or chat client, so
+  `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
+- `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
+- `custom_modules:` in a config is loaded, as documented.
+- HTTP clients can be reused across `asyncio.run()` calls.
+
+### Changed
+- **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
+  provider failure, unknown component or config key, missing document path. `--allow-fallback`
+  restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
+- Semantic/hybrid retrieval calls `embed_batch` on the embedder, which the `EmbeddingClient`
+  protocol already required. Custom embedders with only `embed` must add it, and need a
+  `cache_key` string to share vectors between instances or persist them to disk.
+
+### Added
+- `OpenAIEmbeddingClient(dimensions=...)`.
+- `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
+- `ragi.strict()` context manager and `ragi.FallbackError`.
+
+## [1.1.0] - 2026-12-24
+
+### Fixed
 - **Mode B no longer reports false passes.** Scorers returned a perfect `1.0` when they could not
   measure anything: LLM outage, unparseable judge reply, no reference answer, in-scope query for
   abstention. Such cases are now `na` or `error`; they are left out of the mean/CI and counted in
@@ -30,23 +64,6 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `on_the_fly` augmentation no longer wraps its own output when it runs more than once in a turn.
   Repeated calls nested the context, searched with the augmented text and grew the cache without
   limit (#11).
-- **Embedding cache is keyed by model** (#10). Comparing two embedding models in one process, or
-  switching model with an on-disk cache, silently reused the first model's vectors. On-disk caches
-  written by 1.0.x are ignored, so the corpus is **re-embedded once** after upgrading.
-- **Corpus embedding is batched** (#15): up to 128 texts or 200,000 characters per request instead
-  of one request per chunk. `OpenAIEmbeddingClient.embed_batch` applies the same limits.
-- A query vector whose dimension differs from the corpus falls back to keyword retrieval with a
-  warning; it used to be truncated and scored.
-- **`--corpus` and a dataset's `corpus_dir` are honoured** by `ragi eval` / `ragi compare`; both were
-  ignored. Precedence: `--corpus`, then the dataset's `corpus_dir` if it exists, then the config's
-  `documents`. **`--dataset tydi-id` with an MS MARCO config now searches the TyDi corpus.**
-- README quickstart works from a plain `pip install` and is executed in CI. Selecting `msmarco` or
-  `tydi-id` before building it now explains how to build it.
-- **The CLI can run embedding and rewrite stacks.** It never built an embedder or chat client, so
-  `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
-- `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
-- `custom_modules:` in a config is loaded, as documented.
-- HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Security
 - HTTP document sources no longer send configured `headers` to another origin after a redirect (#8).
@@ -61,11 +78,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   addresses. To keep fetching from a trusted internal server, set the new `RAGI_SSRF_ALLOW`
   environment variable (see `.github/SECURITY.md`). It also permits private ranges that were
   always blocked before, but never link-local or metadata addresses.
+- The Chroma vector store refuses a collection whose stored settings name an embedding function that
+  ragi did not set, and chromadb 1.0.0 to 1.0.11. Collections made by ragi 1.0.1 keep working. New
+  collections store no embedding function, because ragi always supplies the embeddings.
 
 ### Changed
-- **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
-  provider failure, unknown component or config key, missing document path. `--allow-fallback`
-  restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
 - `EvalScore` has a `status` (`ok` / `na` / `error`), and `value` is `None` unless `ok`.
   `MetricSummary` has `n_na` and `n_error`; its `n` counts scored cases only.
 - A rubric dimension FAILS when over 10% of its applicable cases errored, and a run with no
@@ -75,18 +92,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A failed correctness judge is an error; the token-overlap fallback is used only with no judge.
 - Retrieval metrics are `na` for out-of-scope queries without gold needles (recall counted them as
   `1.0`) and `error` for in-scope ones. `CitationScorer` is `na` when the answer cites nothing.
-- Semantic/hybrid retrieval calls `embed_batch` on the embedder, which the `EmbeddingClient`
-  protocol already required. Custom embedders with only `embed` must add it, and need a
-  `cache_key` string to share vectors between instances or persist them to disk.
-
-### Added
-- `OpenAIEmbeddingClient(dimensions=...)`.
-- `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
-- `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal
 - CI has an `extras` job that installs the optional extras and runs a real MCP client against the
   server. The release workflow runs the test suite before it builds and publishes.
+- Pull requests and releases test one Python version (3.12) on macOS instead of four, because macOS
+  runners are scarce. A release is not published unless that job passes. All four versions run
+  nightly, and Linux still tests every version.
 
 ## [1.0.1] - 2026-07-27
 
