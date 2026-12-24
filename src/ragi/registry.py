@@ -16,6 +16,7 @@ import importlib
 import inspect
 import logging
 import os
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from ragi.retrieval.retriever import BaseRetriever
     from ragi.types import Chunk
 
-from ragi.fallback import fallback
+from ragi.fallback import fallback, strict
 from ragi.provenance import PipelineInfo, hash_corpus, recorded_config
 
 _logger = logging.getLogger(__name__)
@@ -241,6 +242,26 @@ def _resolve_kwargs(entry: ComponentEntry, conf: dict[str, Any]) -> dict[str, An
     return kwargs
 
 
+def _report_no_text(entry: Any, name: str, data: bytes, source_format: str | None) -> None:
+    """Say why a document adds nothing to the corpus, unless the parser already did."""
+    from pathlib import Path
+
+    from ragi.ingest.parsers import _EXT_TO_FORMAT
+
+    if source_format in ("missing-parser", "binary-parse-error"):
+        return
+    options = entry if isinstance(entry, dict) else {"path": entry}
+    if (
+        source_format == "binary"
+        and Path(name).suffix.lower() not in _EXT_TO_FORMAT
+        and (options.get("source") or "file").lower() in ("file", "local", "s3")
+        and not Path(options.get("path") or "").is_file()
+    ):  # found while scanning a folder, such as an image next to the documents; not asked for by name
+        _logger.warning("RAG: skipping %s: not a document type ragi can read", name)
+        return
+    fallback(_logger, "RAG: no text found in %s (source_format=%s), e.g. a scanned PDF", name, source_format)
+
+
 def _load_documents(
     conf: dict[str, Any], embedder: EmbeddingClient | None = None, texts: list[str] | None = None
 ) -> tuple[BaseChunker, list[Chunk]]:
@@ -353,11 +374,12 @@ def _load_documents(
                 continue
             if (origin, data) in loaded:
                 continue  # the same document listed twice
+            if not data.strip():
+                _logger.info("RAG: skipping empty file %s", name)
+                continue
             text, meta = dispatch_parser(name, data, format_hint=fmt_hint)
             if not text or not text.strip():
-                _logger.info(
-                    "RAG: skipping %s (parsed to empty text; source_format=%s)", name, meta.get("source_format")
-                )
+                _report_no_text(entry, name, data, meta.get("source_format"))
                 continue
             loaded[origin, data] = (name, text, meta)
             if texts is not None:
@@ -394,7 +416,7 @@ _SECTION_KEYS = {
     "chat": {"provider", "model", "base_url", "timeout", "api_key_env"},
     "rerank": {"provider", "model", "base_url", "api_key", "timeout", "fetch_multiplier", "score_threshold"},
     "rewrite": {"query_cache_size", "fallback_to_raw"},
-    "vectorstore": {"backend", "dim", "collection", "path", "dsn", "table"},
+    "vectorstore": {"backend", "dim", "collection", "path", "dsn", "table", "sync", "replace_unmarked"},
 }
 
 
@@ -467,7 +489,20 @@ def build_pipeline(
         chat_client = build_chat_client(conf.get("chat"))
 
     texts: list[str] = []
-    _, all_chunks = _load_documents(conf, embedder, texts)
+    store_conf = (conf.get("vectorstore") or {}) if conf.get("retriever") == "vectorstore" else {}
+    sync = store_conf.get("sync") or None
+    if sync is not None and not isinstance(sync, str):
+        raise ValueError("vectorstore.sync must be a name for this corpus, e.g. 'sync: handbook'")
+    if sync and any(
+        isinstance(e, dict) and (e.get("source") or "").lower() == "firecrawl" for e in conf.get("documents") or []
+    ):
+        raise ValueError(
+            "vectorstore.sync cannot be used with a firecrawl source: a crawl can return fewer pages than the site "
+            "has, and sync would delete the rows of the missing ones"
+        )
+    # Syncing deletes the rows of missing documents, so a document that cannot be read must stop the build.
+    with strict() if sync else nullcontext():
+        _, all_chunks = _load_documents(conf, embedder, texts)
     if not all_chunks:
         _logger.warning("RAG enabled but no documents loaded")
         return None
@@ -478,8 +513,14 @@ def build_pipeline(
         from ragi.retrieval.vectorstore_retriever import VectorStoreRetriever
         from ragi.vectorstore import build_store
 
-        store = build_store(conf.get("vectorstore") or {}, embedder=embedder)
-        retriever = VectorStoreRetriever(all_chunks, embedder=embedder, store=store)
+        store = build_store(store_conf, embedder=embedder)
+        retriever = VectorStoreRetriever(
+            all_chunks,
+            embedder=embedder,
+            store=store,
+            sync=sync,
+            replace_unmarked=store_conf.get("replace_unmarked") is True,
+        )
     else:
         retriever = _build_retriever(all_chunks, conf, embedder=embedder)
 

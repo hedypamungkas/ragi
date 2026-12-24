@@ -79,14 +79,23 @@ jobs:
   # stayed green (issue #9). This job resolves the extras fresh, as a new user would.
   extras:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # reachable only from this job
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      RAGI_TEST_PGVECTOR_DSN: postgresql://postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e ".[dev,mcp,parsers,indo-nlp,eval,rag-cloud,adapters-langchain]"
-      # Hard import, so the round-trip tests below cannot be skipped silently.
-      - run: python -c "from mcp.server.fastmcp import FastMCP"
+      - run: python -m pip install -e ".[dev,mcp,parsers,indo-nlp,eval,rag-cloud,adapters-langchain,vector-faiss,vectorstore-chroma,vectorstore-pgvector]"
+      # Hard imports, so the tests below cannot be skipped silently.
+      - run: python -c "from mcp.server.fastmcp import FastMCP; import chromadb, faiss, psycopg"
       - name: MCP server round-trip (real client, stdio)
         run: pytest --no-cov -v tests/integration/test_mcp_server.py
       # Test-only, for the metric cross-check. Kept out of [dev]: its dependencies have open

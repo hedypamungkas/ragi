@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ragi.vectorstore._base import SyncResult
 from ragi.vectorstore.memory import InMemoryVectorStore
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
 
-__all__ = ["InMemoryVectorStore", "build_store"]
+__all__ = ["InMemoryVectorStore", "SyncResult", "build_store"]
 
 
 def build_store(conf: dict[str, Any], embedder: EmbeddingClient | None = None):

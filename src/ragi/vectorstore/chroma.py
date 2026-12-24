@@ -9,31 +9,32 @@ ANN to a Chroma collection. The client kind is chosen from ``path``:
 - ``path`` is a local directory -> ``chromadb.PersistentClient(path=path)`` (on-disk)
 - ``path`` is None -> ``chromadb.EphemeralClient()`` (in-process, lost on exit)
 
-Chroma applies the Mongo-style ``where`` metadata filter **natively** at query time using
-the same ``$``-operators as :func:`ragi.ingest.filters.matches_filter`, so ``filter``
-is forwarded straight through (no post-hoc Python filtering). ``doc_id`` is folded into the
-stored metadata on add and lifted back out on search so round-trip identity is preserved.
-Chroma returns L2/cosine **distances** (lower = closer); we map to a similarity-like score
-via ``1.0 - dist`` for parity with the other backends' higher-is-better convention.
+New collections use cosine distance. Scores are cosine similarity in every collection, including those
+created by earlier versions with Chroma's default L2. Filters behave like
+:func:`ragi.ingest.filters.matches_filter`: Chroma applies the part it supports and ragi checks the rest.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from ragi.errors import LLMInvalidRequestError
+from ragi.ingest.filters import matches_filter
 from ragi.types import Chunk, RetrievalResult, check_top_k
+from ragi.vectorstore._base import CORPUS_KEY, HASH_KEY, BaseVectorStore, Mark, StoredRow, cosine, without_mark
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
 
 _logger = logging.getLogger(__name__)
 _METHOD = "vectorstore:chroma"
+_PAGE = 500  # rows per read; older SQLite builds allow 999 parameters
 
 try:
     import chromadb  # type: ignore[import-not-found]
@@ -128,8 +129,62 @@ def _require_own_settings(collection: Any, name: str) -> None:
         )
 
 
-class ChromaVectorStore:
-    """ChromaDB collection backend (persistent / HTTP / ephemeral)."""
+def _open_or_create(client: Any, name: str) -> Any:
+    """Open the collection, or create it with cosine distance. An existing one keeps its distance setting."""
+    with contextlib.suppress(Exception):  # "not found" has a different type in each chromadb version
+        return client.get_collection(name=name, embedding_function=None)
+    try:
+        return client.create_collection(name=name, metadata={"hnsw:space": "cosine"}, embedding_function=None)
+    except Exception as error:
+        try:  # another process may have created it in the meantime
+            return client.get_collection(name=name, embedding_function=None)
+        except Exception:  # noqa: BLE001
+            raise error from None
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _clauses(field: str, op: str, value: object) -> list[dict] | None:
+    """Chroma's form of one condition, or ``None`` if it has none."""
+    if op == "$eq":
+        if _number(value):  # as a range, because chromadb 0.5.0 does not find a stored 2 with 2.0
+            return [{field: {"$gte": value}}, {field: {"$lte": value}}]
+        return [{field: {"$eq": value}}] if isinstance(value, (str, bool)) else None
+    if op in ("$gte", "$gt", "$lte", "$lt"):
+        return [{field: {op: value}}] if _number(value) else None
+    if op == "$in" and value and {type(v) for v in value} in ({str}, {int}):
+        return [{field: {"$in": list(value)}}]
+    return None
+
+
+def _where(filt: dict | None) -> tuple[dict | None, bool]:
+    """Chroma's form of a filter, and whether it covers the whole filter.
+
+    Chroma accepts one condition per clause, orders only numbers, and needs a non-empty ``$in`` list of
+    a single type.
+    """
+    clauses: list[dict] = []
+    exact = True
+    for field, clause in (filt or {}).items():
+        conditions = list(clause.items()) if isinstance(clause, dict) else [("$eq", clause)]
+        for op, value in conditions:
+            supported = None if op == "$eq" and isinstance(clause, dict) else _clauses(field, op, value)
+            clauses += supported or []
+            exact = exact and supported is not None
+    where = clauses[0] if len(clauses) == 1 else {"$and": clauses} if clauses else None
+    return where, exact
+
+
+class ChromaVectorStore(BaseVectorStore):
+    """ChromaDB collection backend (persistent / HTTP / ephemeral).
+
+    ``add`` keeps a stored row whose chunk has changed, as Chroma's own ``add`` does, and counts it as
+    ``outdated``. Use ``sync`` to replace it.
+    """
+
+    _add_replaces = False
 
     def __init__(
         self,
@@ -145,29 +200,58 @@ class ChromaVectorStore:
             client = chromadb.PersistentClient(path=path)  # type: ignore[union-attr]
         else:
             client = chromadb.EphemeralClient()  # type: ignore[union-attr]
-        # ragi always supplies embeddings, so the collection needs no embedding function.
-        self._collection = client.get_or_create_collection(name=collection, embedding_function=None)
-        _require_own_settings(self._collection, collection)
-
-    async def add(self, chunks: list[Chunk]) -> None:
-        if not chunks:
-            return
-        to_embed = [c for c in chunks if c.embedding is None]
-        if to_embed and self._embedder is not None:
-            vectors = await self._embedder.embed_batch([c.content for c in to_embed])
-            for c, v in zip(to_embed, vectors, strict=True):
-                c.embedding = v
-        usable = [c for c in chunks if c.embedding is not None]
-        if not usable:
-            return
-        # Fold doc_id into metadata so it survives the round-trip (Chroma has no
-        # first-class doc_id field); we lift it back out on search.
-        self._collection.add(
-            ids=[c.id for c in usable],
-            embeddings=[c.embedding for c in usable],
-            documents=[c.content for c in usable],
-            metadatas=[{**c.metadata, "doc_id": c.doc_id} for c in usable],
+        # chromadb 0.5.0 has the limit as a property instead of a method
+        self._batch_size: int = (
+            client.get_max_batch_size() if hasattr(client, "get_max_batch_size") else client.max_batch_size
         )
+        # ragi always supplies embeddings, so the collection needs no embedding function.
+        self._collection = _open_or_create(client, collection)
+        _require_own_settings(self._collection, collection)
+        self._warned_about_distance = False
+
+    def _pages(self, ids: list[str] | None, include: list[str], where: dict | None = None) -> Iterator[dict]:
+        """Read rows in pages, because one request for a large collection can exceed Chroma's limits."""
+        if ids is not None:
+            for start in range(0, len(ids), _PAGE):
+                yield self._collection.get(ids=ids[start : start + _PAGE], include=include)
+            return
+        offset = 0
+        while True:
+            page = self._collection.get(limit=_PAGE, offset=offset, include=include, where=where)
+            yield page
+            offset += _PAGE
+            if len(page["ids"]) < _PAGE:
+                return
+
+    def _stored(self, ids: list[str] | None) -> dict[str, StoredRow]:
+        rows: dict[str, StoredRow] = {}
+        for page in self._pages(ids, ["metadatas"]):
+            for cid, meta in zip(page["ids"], page["metadatas"], strict=True):
+                meta = meta or {}
+                rows[cid] = StoredRow(Mark(meta.get(HASH_KEY), meta.get(CORPUS_KEY)))
+        without_hash = [cid for cid, row in rows.items() if row.mark.hash is None]
+        for page in self._pages(without_hash, ["documents"]):
+            for cid, content in zip(page["ids"], page["documents"], strict=True):
+                rows[cid] = StoredRow(rows[cid].mark, content)
+        return rows
+
+    def _write(self, chunks: list[Chunk], marks: list[Mark]) -> None:
+        for start in range(0, len(chunks), self._batch_size):
+            batch = chunks[start : start + self._batch_size]
+            self._collection.upsert(
+                ids=[c.id for c in batch],
+                embeddings=[c.embedding for c in batch],
+                documents=[c.content for c in batch],
+                # Chroma has no doc_id field, so it travels in the metadata.
+                metadatas=[
+                    {**without_mark(c.metadata), "doc_id": c.doc_id, **mark.as_metadata()}
+                    for c, mark in zip(batch, marks[start : start + self._batch_size], strict=True)
+                ],
+            )
+
+    def _delete(self, ids: list[str]) -> None:
+        for start in range(0, len(ids), self._batch_size):
+            self._collection.delete(ids=ids[start : start + self._batch_size])
 
     async def search(
         self,
@@ -183,31 +267,49 @@ class ChromaVectorStore:
             query = await self._embedder.embed(query)
         if query is None:
             return []
-        # Chroma's `where` uses the same Mongo-style $-ops as matches_filter, so `filter`
-        # forwards directly. None means "no filter".
-        res = self._collection.query(
-            query_embeddings=[query],
-            n_results=top_k,
-            where=filter,  # type: ignore[arg-type]
-        )
-        ids = (res.get("ids") or [[]])[0]
-        docs = (res.get("documents") or [[]])[0]
-        metas = (res.get("metadatas") or [[]])[0]
-        dists = (res.get("distances") or [[]])[0]
-        out: list[RetrievalResult] = []
-        for cid, doc, meta, dist in zip(ids, docs, metas, dists, strict=True):
-            meta_dict = dict(meta or {})
-            doc_id = str(meta_dict.pop("doc_id", cid))
-            chunk = Chunk(
-                id=str(cid),
-                doc_id=doc_id,
-                content=doc or "",
-                metadata=meta_dict,
+        where, exact = _where(filter)
+        include = ["documents", "metadatas", "embeddings"]
+        pages: Iterable[dict] | None = None
+        distances = None
+        if exact:
+            res = self._collection.query(
+                query_embeddings=[query], n_results=top_k, where=where, include=[*include, "distances"]
             )
-            # Chroma returns distances (lower = closer). Convert to similarity-like.
-            score = 1.0 - float(dist) if dist is not None else 0.0
-            out.append(RetrievalResult(chunk=chunk, score=score, retrieval_method=_METHOD))
-        return out
+            if len(res["ids"][0]) == top_k:
+                pages = [{key: res[key][0] for key in ["ids", *include]}]
+                distances = res["distances"][0]
+        if pages is None:
+            # Read the rows directly: Chroma cannot express part of the filter, or it found fewer rows than
+            # asked. Its index is approximate and can miss most matches of a filter.
+            pages = self._pages(None, include, where)
+        out: list[RetrievalResult] = []
+        for page in pages:
+            for cid, content, meta, vector in zip(*(page[key] for key in ["ids", *include]), strict=True):
+                metadata = without_mark(meta or {})
+                doc_id = str(metadata.pop("doc_id", cid))
+                if not matches_filter(metadata, filter):
+                    continue
+                chunk = Chunk(id=str(cid), doc_id=doc_id, content=content or "", metadata=metadata)
+                # Computed here because the collection may use another distance, such as Chroma's default L2.
+                score = cosine(query, [float(x) for x in vector])
+                out.append(RetrievalResult(chunk=chunk, score=score, retrieval_method=_METHOD))
+        if distances is not None:
+            self._check_distance(out, distances, query)
+        out.sort(key=lambda r: r.score, reverse=True)
+        return out[:top_k]
+
+    def _check_distance(self, results: list[RetrievalResult], distances: list[float], query: list[float]) -> None:
+        """Warn once if this collection's own ranking, which picks the candidates, is not by cosine."""
+        if self._warned_about_distance or len(results) != len(distances):
+            return
+        ranked = all(a.score >= b.score - 1e-4 for a, b in zip(results, results[1:], strict=False))
+        if not ranked:
+            self._warned_about_distance = True
+            _logger.warning(
+                "Chroma collection %r does not use cosine distance and its vectors are not unit length, so a "
+                "search can miss close matches. Index into a new collection to fix this",
+                self._collection.name,
+            )
 
     @property
     def count(self) -> int:

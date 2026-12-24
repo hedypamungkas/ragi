@@ -12,5 +12,7 @@ vectorstore:
   backend: pgvector
   dsn: postgres://user:pass@localhost:5432/ragi
   table: ragi_chunks
+  # Without `sync`, an edited document is replaced, but rows of removed documents stay and ragi warns.
+  # sync: my-docs  # a name for this corpus: replace its edited rows and DELETE those of removed documents
 documents:
   - path: data/ir_corpus
