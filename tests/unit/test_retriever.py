@@ -149,17 +149,24 @@ class TestBM25Retriever:
 # --------------------------------------------------------------------------- #
 # SemanticRetriever branches
 # --------------------------------------------------------------------------- #
-class _VecEmbedder:
+class _BatchFromEmbed:
+    """Completes the EmbeddingClient protocol for doubles that only define ``embed``."""
+
+    async def embed_batch(self, texts):
+        return [await self.embed(t) for t in texts]
+
+
+class _VecEmbedder(_BatchFromEmbed):
     async def embed(self, text):
         return [float(len(text)), 1.0, 0.5]
 
 
-class _NoneEmbedder:
+class _NoneEmbedder(_BatchFromEmbed):
     async def embed(self, text):  # noqa: ARG002
         return None
 
 
-class _QueryNoneEmbedder:
+class _QueryNoneEmbedder(_BatchFromEmbed):
     def __init__(self, none_for):
         self._none_for = none_for
 
@@ -199,7 +206,7 @@ class TestSemanticRetriever:
     async def test_query_embedding_cached_on_repeat(self):
         calls = {"n": 0}
 
-        class _Counting:
+        class _Counting(_BatchFromEmbed):
             async def embed(self, text):
                 calls["n"] += 1
                 return [float(len(text)), 1.0]
@@ -209,6 +216,36 @@ class TestSemanticRetriever:
         after_first = calls["n"]
         await r.retrieve("python")  # query embed served from cache
         assert calls["n"] == after_first
+
+    async def test_switching_model_reembeds_the_corpus(self):
+        """Issue #10: model B must not be scored against model A's corpus vectors."""
+
+        class _Model(_BatchFromEmbed):
+            def __init__(self, dim):
+                self.dim, self.batches = dim, 0
+
+            async def embed(self, text):
+                return [float(len(text))] * self.dim
+
+            async def embed_batch(self, texts):
+                self.batches += 1
+                return await super().embed_batch(texts)
+
+        a, b = _Model(4), _Model(8)
+        await SemanticRetriever(CHUNKS, embedder=a).retrieve("python")
+        r = SemanticRetriever(CHUNKS, embedder=b)
+        res = await r.retrieve("python")
+        assert b.batches == 1
+        assert {len(v) for v in r._chunk_embeddings.values()} == {8}
+        assert all(x.retrieval_method == "semantic" for x in res)
+
+    async def test_query_dimension_mismatch_falls_back(self):
+        class _Drifting(_VecEmbedder):
+            async def embed_batch(self, texts):
+                return [[1.0, 2.0] for _ in texts]
+
+        res = await SemanticRetriever(CHUNKS, embedder=_Drifting()).retrieve("python")
+        assert res and all("fallback" in x.retrieval_method for x in res)
 
     async def test_query_cache_fifo_eviction(self):
         r = SemanticRetriever(CHUNKS, embedder=_VecEmbedder())

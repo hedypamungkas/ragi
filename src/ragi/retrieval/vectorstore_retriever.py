@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from ragi.fallback import fallback
 from ragi.retrieval.retriever import BaseRetriever
 from ragi.types import Chunk, RetrievalResult
 
@@ -44,7 +45,17 @@ class VectorStoreRetriever(BaseRetriever):
                 raise ValueError(
                     "VectorStoreRetriever needs a store; build one via ragi.vectorstore.build_store(config, embedder)"
                 )
+            if self._embedder is None:
+                fallback(_logger, "VectorStoreRetriever: no embedder provided -- every query returns no results")
             await self._store.add(self._chunks)
+            missing = sum(1 for c in self._chunks if c.embedding is None)
+            if self._embedder is not None and missing:
+                fallback(
+                    _logger,
+                    "VectorStoreRetriever: %d of %d chunks could not be embedded and are not searchable",
+                    missing,
+                    len(self._chunks),
+                )
             self._indexed = True
 
     async def retrieve(
@@ -55,5 +66,6 @@ class VectorStoreRetriever(BaseRetriever):
             return []
         qv = await self._embedder.embed(query)
         if qv is None:
+            fallback(_logger, "VectorStoreRetriever: query embedding returned None; returning no results")
             return []
         return await self._store.search(qv, top_k=top_k, filter=metadata_filter)

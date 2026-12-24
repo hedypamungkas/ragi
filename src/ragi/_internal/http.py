@@ -99,8 +99,16 @@ class HttpTransport:
         self._timeout = timeout
         self._max_retries = max_retries
         self._client = httpx.AsyncClient(timeout=timeout)
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     async def post(self, path: str, body: dict) -> dict:
+        # Pooled connections belong to the loop that opened them. The CLI embeds while chunking and
+        # queries later in separate asyncio.run() calls, so start a new pool on a new loop.
+        loop = asyncio.get_running_loop()
+        if self._loop is not None and self._loop is not loop:
+            self._client = httpx.AsyncClient(timeout=self._timeout)
+        self._loop = loop
+
         url = f"{self._base_url}{path}"
         headers = self._auth.apply(dict(self._default_headers))
         for attempt in range(self._max_retries + 1):

@@ -8,6 +8,38 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- **Embedding cache is keyed by model** (#10). Comparing two embedding models in one process, or
+  switching model with an on-disk cache, silently reused the first model's vectors. On-disk caches
+  written by 1.1.0 or earlier are ignored, so the corpus is **re-embedded once** after upgrading.
+- **Corpus embedding is batched** (#15): up to 128 texts or 200,000 characters per request instead
+  of one request per chunk. `OpenAIEmbeddingClient.embed_batch` applies the same limits.
+- A query vector whose dimension differs from the corpus falls back to keyword retrieval with a
+  warning; it used to be truncated and scored.
+- **`--corpus` and a dataset's `corpus_dir` are honoured** by `ragi eval` / `ragi compare`; both were
+  ignored. Precedence: `--corpus`, then the dataset's `corpus_dir` if it exists, then the config's
+  `documents`. **`--dataset tydi-id` with an MS MARCO config now searches the TyDi corpus.**
+- README quickstart works from a plain `pip install` and is executed in CI. Selecting `msmarco` or
+  `tydi-id` before building it now explains how to build it.
+- **The CLI can run embedding and rewrite stacks.** It never built an embedder or chat client, so
+  `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
+- `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
+- `custom_modules:` in a config is loaded, as documented.
+- HTTP clients can be reused across `asyncio.run()` calls.
+
+### Changed
+- **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
+  provider failure, unknown component or config key, missing document path. `--allow-fallback`
+  restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
+- Semantic/hybrid retrieval calls `embed_batch` on the embedder, which the `EmbeddingClient`
+  protocol already required. Custom embedders with only `embed` must add it, and need a
+  `cache_key` string to share vectors between instances or persist them to disk.
+
+### Added
+- `OpenAIEmbeddingClient(dimensions=...)`.
+- `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
+- `ragi.strict()` context manager and `ragi.FallbackError`.
+
 ## [1.1.0] - 2026-12-24
 
 ### Fixed

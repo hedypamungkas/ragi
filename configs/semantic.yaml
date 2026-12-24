@@ -1,10 +1,11 @@
-# Embedding (semantic) retrieval -- needs an EmbeddingClient passed programmatically
-# (the CLI does not wire one in v0.2). Use as a library:
-#   from ragi.embeddings.openai import OpenAIEmbeddingClient
-#   r = ragi.build_pipeline(config, embedder=OpenAIEmbeddingClient(api_key=...))
+# Embedding (semantic) retrieval. Needs OPENAI_API_KEY.
+# Run:  OPENAI_API_KEY=... ragi eval configs/semantic.yaml --dataset msmarco -n 120
 enabled: true
 chunker: paragraph
 retriever: semantic
 top_k: 10
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint; set base_url for a gateway
+  model: text-embedding-3-small
 documents:
   - path: data/ir_corpus

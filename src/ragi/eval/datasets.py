@@ -76,8 +76,16 @@ def load_dataset_csv(path: str | Path, *, name: str | None = None, corpus_dir: s
     return GoldenDataset(name=name or path.stem, qrels=qrels, corpus_dir=corpus_dir)
 
 
+def _require_built(path: str | Path, script: str) -> None:
+    if not Path(path).exists():
+        raise FileNotFoundError(
+            f"{path} not found. Build it from a source checkout: pip install -e '.[eval]' && python scripts/{script}"
+        )
+
+
 def load_msmarco(qrels_path: str | Path = DEFAULT_MSMARCO_QRELS, *, corpus_dir: str | None = None) -> GoldenDataset:
     """Load the MS MARCO golden set produced by ``scripts/build_ir_corpus.py``."""
+    _require_built(qrels_path, "build_ir_corpus.py")
     ds = load_dataset_json(qrels_path)
     ds.name = "msmarco"
     if corpus_dir:
@@ -94,6 +102,7 @@ def load_tydi_id(qrels_path: str | Path = DEFAULT_TYDI_ID_QRELS, *, corpus_dir: 
     Schema matches MS MARCO (``{query, gold_doc, gold_needles, expected_answer}``) -- natively
     collected (not translated), so the per-language ID claim is caveat-free.
     """
+    _require_built(qrels_path, "build_id_native_corpus.py")
     ds = load_dataset_json(qrels_path)
     ds.name = "tydi-id"
     if corpus_dir:
@@ -185,9 +194,11 @@ def resolve_dataset(
     if name in ("byo", "json"):
         if not qrels_path:
             raise ValueError("dataset 'byo' requires --qrels PATH")
-        return load_dataset_json(qrels_path)
+        ds = load_dataset_json(qrels_path)
+        ds.corpus_dir = corpus_dir or ds.corpus_dir
+        return ds
     if name == "csv":
         if not qrels_path:
             raise ValueError("dataset 'csv' requires --qrels PATH")
         return load_dataset_csv(qrels_path, corpus_dir=corpus_dir)
-    raise ValueError(f"Unknown dataset '{name}'. Available: synthetic | msmarco | byo | csv")
+    raise ValueError(f"Unknown dataset '{name}'. Available: synthetic | msmarco | tydi-id | byo | csv")

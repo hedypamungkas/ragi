@@ -1,11 +1,13 @@
-# VectorStore-backed retrieval with faiss (ANN scale path, >100k chunks).
-# Needs `pip install -e ".[vector-faiss]"` + an EmbeddingClient (programmatic; the CLI does
-# not wire an embedder in v0.5). Use as a library:
-#   ragi.build_pipeline(config, embedder=OpenAIEmbeddingClient(api_key=...))
+# VectorStore-backed retrieval with faiss (scale path, >100k chunks).
+# Needs `pip install -e ".[vector-faiss]"` and OPENAI_API_KEY.
+# Run:  OPENAI_API_KEY=... ragi eval configs/vectorstore_faiss.yaml --dataset msmarco -n 120
 enabled: true
 chunker: paragraph
 retriever: vectorstore
 top_k: 10
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint; set base_url for a gateway
+  model: text-embedding-3-small
 vectorstore:
   backend: faiss
 documents:

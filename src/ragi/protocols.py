@@ -43,7 +43,11 @@ class Retriever(Protocol):
 
 @runtime_checkable
 class EmbeddingClient(Protocol):
-    """Embed text. Return None to signal unavailability (fail-soft -> lexical fallback)."""
+    """Embed text. Return None to signal unavailability (fail-soft -> lexical fallback).
+
+    Optionally expose a ``cache_key`` string naming the vector space (endpoint, model,
+    dimensions) so corpus embeddings can be shared between instances and persisted to disk.
+    """
 
     async def embed(self, text: str) -> list[float] | None: ...
 

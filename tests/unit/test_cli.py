@@ -76,3 +76,68 @@ def test_serve_missing_config_returns_error(capsys):
 def test_no_subcommand_errors(capsys):
     with pytest.raises(SystemExit):
         main([])
+
+
+class TestCorpusSelection:
+    """``--corpus`` > the dataset's ``corpus_dir`` > the config's ``documents``."""
+
+    @pytest.fixture
+    def files(self, tmp_path):
+        for name, text in {"cfg": "unrelated words", "ds": "alpha needle", "flag": "alpha needle"}.items():
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "doc.txt").write_text(text, encoding="utf-8")
+        config = tmp_path / "c.yaml"
+        config.write_text(f"retriever: bm25\ndocuments:\n  - path: {tmp_path / 'cfg'}\n", encoding="utf-8")
+
+        def qrels(corpus_dir=None):
+            path = tmp_path / "q.json"
+            data = {"qrels": [{"query": "alpha", "gold_needles": ["needle"]}], "corpus_dir": corpus_dir}
+            path.write_text(json.dumps(data), encoding="utf-8")
+            return ["eval", str(config), "--dataset", "byo", "--qrels", str(path)]
+
+        return tmp_path, qrels
+
+    @staticmethod
+    def _recall(capsys):
+        line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("retrieval_recall"))
+        return float(line.split()[1])
+
+    def test_flag_overrides_everything(self, files, capsys):
+        root, qrels = files
+        assert main([*qrels(str(root / "cfg")), "--corpus", str(root / "flag")]) == 0
+        assert self._recall(capsys) == 1.0
+
+    def test_dataset_corpus_dir_overrides_config(self, files, capsys):
+        root, qrels = files
+        assert main(qrels(str(root / "ds"))) == 0
+        assert self._recall(capsys) == 1.0
+
+    def test_missing_dataset_corpus_dir_warns_and_uses_config(self, files, capsys):
+        root, qrels = files
+        assert main(qrels(str(root / "absent"))) == 0
+        captured = capsys.readouterr()
+        assert "not found; using the config's documents" in captured.err
+
+    def test_config_documents_are_the_default(self, files, capsys):
+        _, qrels = files
+        assert main(qrels()) == 0
+        assert self._recall(capsys) == 0.0
+
+    def test_compare_uses_the_flag(self, files, capsys):
+        root, qrels = files
+        _, config, *rest = qrels()
+        assert main(["compare", config, config, *rest, "--corpus", str(root / "flag")]) == 0
+        assert "mean = 1.000" in capsys.readouterr().out
+
+    def test_unusable_flag_is_rejected(self, files):
+        root, qrels = files
+        with pytest.raises(SystemExit, match="not a directory"):
+            main([*qrels(), "--corpus", str(root / "absent")])
+        with pytest.raises(SystemExit, match="needs a real dataset"):
+            main(["eval", BM25, "--corpus", str(root / "flag")])
+
+
+@pytest.mark.parametrize("dataset", ["msmarco", "tydi-id"])
+def test_unbuilt_dataset_explains_how_to_build_it(dataset, tmp_path, capsys):
+    assert main(["eval", BM25, "--dataset", dataset, "--qrels", str(tmp_path / "none.json")]) == 1
+    assert "python scripts/build_" in capsys.readouterr().err

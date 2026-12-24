@@ -16,6 +16,10 @@ class ConfigError(RagError):
     """Invalid pipeline or eval configuration."""
 
 
+class FallbackError(RagError):
+    """A component would have been swapped for a weaker one during a strict (eval) run."""
+
+
 class RetrievalError(RagError):
     """Retrieval-stage failure."""
 

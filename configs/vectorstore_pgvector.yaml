@@ -1,10 +1,13 @@
 # VectorStore-backed retrieval with pgvector (Postgres + the vector extension).
-# Needs a running Postgres with `CREATE EXTENSION vector`, `pip install -e ".[vectorstore-pgvector]"`,
-# + an EmbeddingClient (programmatic).
+# Needs a running Postgres with `CREATE EXTENSION vector`, `pip install -e ".[vectorstore-pgvector]"`
+# and OPENAI_API_KEY.
 enabled: true
 chunker: paragraph
 retriever: vectorstore
 top_k: 10
+embedder:
+  provider: openai               # any OpenAI-compatible endpoint; set base_url for a gateway
+  model: text-embedding-3-small
 vectorstore:
   backend: pgvector
   dsn: postgres://user:pass@localhost:5432/ragi

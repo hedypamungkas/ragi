@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import logging
 
+from ragi.fallback import fallback
+
 _logger = logging.getLogger(__name__)
 
 
@@ -67,7 +69,7 @@ def get_stopwords(spec: object) -> set[str] | None:
             return set(STOPWORDS_EN)
         if lang == "id":
             return set(STOPWORDS_ID)
-        _logger.warning("Unknown stopwords language %r; supported: 'en', 'id'. Ignoring.", spec)
+        fallback(_logger, "Unknown stopwords language %r; supported: 'en', 'id'. Ignoring.", spec)
         return None
     if spec is True:
         return set(STOPWORDS_EN)

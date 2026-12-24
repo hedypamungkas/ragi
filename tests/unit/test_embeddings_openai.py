@@ -77,6 +77,40 @@ class TestEmbedBatch:
         out = await c.embed_batch(["a", "b"])
         assert out == [[0.1], None]
 
+    async def test_large_input_is_split_and_stops_after_a_failure(self):
+        class _Recording:
+            def __init__(self, fail_on=None):
+                self.sizes, self.fail_on = [], fail_on
+
+            async def post(self, path, body):
+                self.sizes.append(len(body["input"]))
+                if len(self.sizes) == self.fail_on:
+                    raise LLMRateLimitError("down")
+                return {"data": [{"embedding": [float(t)]} for t in body["input"]]}
+
+        texts = [str(i) for i in range(300)]
+        c = OpenAIEmbeddingClient("k")
+        c._transport = _Recording()
+        assert await c.embed_batch(texts) == [[float(i)] for i in range(300)]
+        assert c._transport.sizes == [128, 128, 44]
+        c._transport = _Recording(fail_on=2)
+        assert await c.embed_batch(texts) == [None] * 300
+        assert c._transport.sizes == [128, 128]
+
+
+class TestCacheKey:
+    def test_covers_endpoint_model_and_dimensions_but_not_the_api_key(self):
+        base = OpenAIEmbeddingClient("k").cache_key
+        assert OpenAIEmbeddingClient("other").cache_key == base
+        assert "other" not in OpenAIEmbeddingClient("other").cache_key
+        assert OpenAIEmbeddingClient("k", model="m").cache_key != base
+        assert OpenAIEmbeddingClient("k", base_url="https://gw.example/v1").cache_key != base
+        assert OpenAIEmbeddingClient("k", dimensions=256).cache_key != base
+
+    def test_dimensions_are_sent_only_when_set(self):
+        assert "dimensions" not in OpenAIEmbeddingClient("k")._body("x")
+        assert OpenAIEmbeddingClient("k", dimensions=256)._body("x")["dimensions"] == 256
+
 
 class TestClose:
     async def test_close_does_not_raise(self):

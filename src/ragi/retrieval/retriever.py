@@ -31,6 +31,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from ragi.embeddings.cache import _EMBEDDING_CACHE
+from ragi.fallback import fallback
 from ragi.ingest.filters import matches_filter
 from ragi.registry import register_retriever, retriever_registry
 from ragi.retrieval.stopwords import STOPWORDS_EN, STOPWORDS_ID, get_stopwords
@@ -74,8 +75,9 @@ def _normalize_stemmer(stemmer: str | bool | None) -> Callable[[str], str] | Non
                 StemmerFactory,
             )
         except ImportError:
-            _logger.warning(
-                "stemmer 'id' needs the [indo-nlp] extra (Sastrawi): pip install 'ragi[indo-nlp]'. Skipping stemming."
+            fallback(
+                _logger,
+                "stemmer 'id' needs the [indo-nlp] extra (Sastrawi): pip install 'ragi[indo-nlp]'. Skipping stemming.",
             )
             return None
 
@@ -86,7 +88,7 @@ def _normalize_stemmer(stemmer: str | bool | None) -> Callable[[str], str] | Non
             return sastrawi.stem(word)
 
         return _stem
-    _logger.warning("Unknown stemmer %r; skipping. Supported: 'id'.", stemmer)
+    fallback(_logger, "Unknown stemmer %r; skipping. Supported: 'id'.", stemmer)
     return None
 
 
@@ -337,13 +339,14 @@ class SemanticRetriever(BaseRetriever):
 
     ``embedder`` satisfies :class:`ragi.protocols.EmbeddingClient`
     (``await embedder.embed(text) -> list[float] | None``). The corpus is embedded
-    once per process via the shared :data:`_EMBEDDING_CACHE` (keyed by content hash).
+    once per process via the shared :data:`_EMBEDDING_CACHE` (keyed by content + embedding model).
 
     Degrades to :class:`KeywordRetriever` on any of:
 
     1. No ``embedder`` supplied (``embedder=None``).
     2. The query embedding returned ``None`` (endpoint hiccup mid-query).
     3. The corpus cache build failed (``ok=False`` -- embedder unavailable).
+    4. The query and corpus vectors differ in dimension.
 
     On fallback, results are stamped ``"semantic (fallback to keyword)"``; a
     successful semantic pass stamps ``"semantic"``. ``synonyms`` is propagated to
@@ -390,7 +393,7 @@ class SemanticRetriever(BaseRetriever):
 
     @staticmethod
     def _cosine_similarity(a: list[float], b: list[float]) -> float:
-        dot = sum(x * y for x, y in zip(a, b, strict=False))
+        dot = sum(x * y for x, y in zip(a, b, strict=True))
         norm_a = sum(x * x for x in a) ** 0.5
         norm_b = sum(x * x for x in b) ** 0.5
         return dot / (norm_a * norm_b + 1e-10)
@@ -399,7 +402,8 @@ class SemanticRetriever(BaseRetriever):
         if not self._embedder:
             self._embedding_available = False
             self._fallback = KeywordRetriever(self._chunks, synonyms=self._synonyms)
-            _logger.warning(
+            fallback(
+                _logger,
                 "SemanticRetriever: no embedder provided -- falling back to keyword retrieval for %d chunks",
                 len(self._chunks),
             )
@@ -415,12 +419,13 @@ class SemanticRetriever(BaseRetriever):
         # Shared, process-level index: the corpus is embedded once per process,
         # not per retriever/session. Concurrent first-builds are deduped by the
         # cache's per-signature lock.
-        emb_map, ok = await _EMBEDDING_CACHE.get_or_build(self._chunks, self._embedder.embed)
+        emb_map, ok = await _EMBEDDING_CACHE.get_or_build(self._chunks, self._embedder)
         if not ok:
             self._fallback = KeywordRetriever(self._chunks, synonyms=self._synonyms)
             self._embedding_available = False
             self._index_built = True
-            _logger.warning(
+            fallback(
+                _logger,
                 "SemanticRetriever: falling back to keyword retrieval for %d chunks "
                 "(the embedder returned no embeddings). Provide an EmbeddingClient "
                 "(e.g. OpenAIEmbeddingClient) to enable true semantic retrieval.",
@@ -448,7 +453,17 @@ class SemanticRetriever(BaseRetriever):
 
         query_emb = await self._get_embedding(query)
         if query_emb is None:
-            _logger.warning("SemanticRetriever: query embedding returned None; falling back to keyword retrieval")
+            fallback(_logger, "SemanticRetriever: query embedding returned None; falling back to keyword retrieval")
+            return await self._fallback_retrieve(query, top_k, metadata_filter)
+
+        corpus_dim = len(next(iter(self._chunk_embeddings.values()), query_emb))
+        if len(query_emb) != corpus_dim:
+            fallback(
+                _logger,
+                "SemanticRetriever: query has %d dimensions but the corpus has %d; falling back to keyword retrieval",
+                len(query_emb),
+                corpus_dim,
+            )
             return await self._fallback_retrieve(query, top_k, metadata_filter)
 
         allowed = self._allowed_ids(metadata_filter)  # relevance scoping (NOT ACL)

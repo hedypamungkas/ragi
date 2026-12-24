@@ -11,11 +11,13 @@ from __future__ import annotations
 from ragi.errors import (
     ConfigError,
     EvalError,
+    FallbackError,
     LLMError,
     LLMInvalidRequestError,
     RagError,
     RetrievalError,
 )
+from ragi.fallback import strict
 from ragi.registry import (
     ComponentEntry,
     ComponentRegistry,
@@ -66,6 +68,8 @@ __all__ = [
     # errors
     "RagError",
     "ConfigError",
+    "FallbackError",
+    "strict",
     "RetrievalError",
     "EvalError",
     "LLMError",
