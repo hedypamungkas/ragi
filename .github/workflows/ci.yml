@@ -55,7 +55,7 @@ jobs:
           files: ./coverage.xml
           fail_ci_if_error: false # external outage must not turn the quality gate red
 
-  # One version only: macOS runners are scarce. nightly.yml and release.yml run all of them.
+  # One version only: macOS runners are scarce. nightly.yml runs all of them.
   macos:
     uses: ./.github/workflows/macos-tests.yml
     with:

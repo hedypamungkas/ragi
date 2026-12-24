@@ -32,9 +32,12 @@ jobs:
       - run: python -c "from mcp.server.fastmcp import FastMCP"
       - run: pytest
 
-  # Every version must pass. If GitHub has no runner, re-run the failed jobs; nothing is published until then.
+  # One version, because macOS runners are scarce: the one ci.yml also tests. nightly.yml runs all four.
+  # It must pass. If GitHub has no runner, re-run the failed jobs; nothing is published until then.
   macos:
     uses: ./.github/workflows/macos-tests.yml
+    with:
+      python-versions: '["3.12"]'
 
   build:
     needs: [test, macos]

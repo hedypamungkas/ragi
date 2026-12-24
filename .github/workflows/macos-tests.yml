@@ -1,7 +1,7 @@
 name: macOS tests
 
-# Shared by ci.yml (one version), nightly.yml and release.yml (all versions), so every pull request
-# also exercises the file the release depends on.
+# Shared by ci.yml and release.yml (one version) and nightly.yml (all versions), so every pull
+# request also exercises the file the release depends on.
 on:
   workflow_call:
     inputs:
