@@ -24,7 +24,7 @@ jobs:
       actions: read
       checks: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 scripts/check_macos_jobs.py --expected 4
         env:
           GH_TOKEN: ${{ github.token }}
