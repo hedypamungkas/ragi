@@ -321,6 +321,7 @@ class EndToEndEvalRunner:
             "seed": self.seed,
             "scorers": [sc.name for sc in self.scorers],
             "chat_model": getattr(self._chat, "model", type(self._chat).__name__),
+            "chat_options": getattr(self._chat, "options", {}),
             "prompt_hash": hash_json(self._prompt),
         }
         return EvalReport(

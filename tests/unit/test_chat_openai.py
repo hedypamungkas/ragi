@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ragi.chat.openai import OpenAIChatClient
+from ragi.chat.openai import OpenAIChatClient, build_chat_client
 from ragi.errors import LLMConnectionError, LLMRateLimitError
 
 
@@ -55,6 +55,26 @@ class TestOpenAIChatClient:
         path, body = t.posts[0]
         assert path == "/chat/completions"
         assert body["model"] == "m" and body["temperature"] == 0.7
+
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            ({}, {"model": "gpt-6-luna", "temperature": 0.0, "reasoning_effort": "none"}),
+            ({"model": "m"}, {"model": "m", "temperature": 0.0}),  # exactly the request of ragi 1.x
+            ({"model": "gpt-6-luna"}, {"model": "gpt-6-luna", "temperature": 0.0}),
+            ({"model": "m", "temperature": None}, {"model": "m"}),
+            (
+                {"temperature": None, "reasoning_effort": "low"},
+                {"model": "gpt-6-luna", "reasoning_effort": "low"},
+            ),
+        ],
+    )
+    async def test_request_body(self, monkeypatch, options, expected):
+        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        for client in (OpenAIChatClient("k", **options), build_chat_client(options)):
+            t = client._transport = _FakeTransport({"choices": []})
+            await client.complete([])
+            assert t.posts == [("/chat/completions", {"messages": [], **expected})]
 
     async def test_close_delegates_to_transport(self):
         client = OpenAIChatClient("k")

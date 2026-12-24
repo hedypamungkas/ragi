@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+import ragi
 from ragi.chat.openai import OpenAIChatClient
 from ragi.errors import EvalError, LLMInvalidRequestError
 from ragi.eval.compare import compare, format_comparison
@@ -113,3 +114,29 @@ async def test_compare_leaves_out_queries_without_a_gold_passage():
     assert "1 without a gold passage left out" in format_comparison(report)
     with pytest.raises(EvalError, match="no query has a gold passage"):
         await compare(Retriever(), Retriever(), GoldenDataset("d", [none]))
+
+
+@pytest.mark.parametrize(
+    ("options", "model", "sent"),
+    [
+        ((), "gpt-6-luna", {"temperature": 0.0, "reasoning_effort": "none"}),
+        (("--chat-model", "m"), "m", {"temperature": 0.0}),
+        (
+            ("--chat-model", "m", "--chat-temperature", "omit", "--chat-reasoning-effort", "low"),
+            "m",
+            {"reasoning_effort": "low"},
+        ),
+    ],
+)
+def test_the_record_names_the_model_and_its_options(run, options, model, sent):
+    assert run(lambda t: False, *options) == 0
+    settings = run.record()["settings"]
+    assert (settings["chat_model"], settings["chat_options"]) == (model, sent)
+
+
+def test_the_recorded_config_shows_the_default_chat_model(tmp_path):
+    (tmp_path / "a.md").write_text("text")
+    config = {"retriever": "bm25", "documents": [{"path": str(tmp_path)}]}
+    for chat, expected in (({}, ("gpt-6-luna", "none")), ({"model": "m"}, ("m", None))):
+        recorded = ragi.build_pipeline({**config, "chat": chat}).pipeline_info.config["chat"]
+        assert (recorded["model"], recorded["reasoning_effort"]) == expected

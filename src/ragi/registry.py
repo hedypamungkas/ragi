@@ -413,7 +413,7 @@ _TOP_LEVEL_KEYS = {
 }
 _SECTION_KEYS = {
     "embedder": {"provider", "model", "base_url", "dimensions", "timeout", "api_key_env"},
-    "chat": {"provider", "model", "base_url", "timeout", "api_key_env"},
+    "chat": {"provider", "model", "base_url", "timeout", "api_key_env", "temperature", "reasoning_effort"},
     "rerank": {"provider", "model", "base_url", "api_key", "timeout", "fetch_multiplier", "score_threshold"},
     "rewrite": {"query_cache_size", "fallback_to_raw"},
     "vectorstore": {"backend", "dim", "collection", "path", "dsn", "table", "sync", "replace_unmarked"},
@@ -562,7 +562,7 @@ def _with_defaults(conf: dict[str, Any]) -> dict[str, Any]:
         for param, spec in entry.parameters.items():
             if param not in entry.inject and "default" in spec:
                 out.setdefault(renamed.get(param, param), spec["default"])
-    from ragi.chat.openai import OpenAIChatClient
+    from ragi.chat.openai import OpenAIChatClient, resolve_model
     from ragi.embeddings.openai import OpenAIEmbeddingClient
 
     for section, client in (("embedder", OpenAIEmbeddingClient), ("chat", OpenAIChatClient)):
@@ -570,6 +570,9 @@ def _with_defaults(conf: dict[str, Any]) -> dict[str, Any]:
             defaults = {k: v["default"] for k, v in _extract_parameters(client).items() if "default" in v}
             base_url = os.environ.get("OPENAI_BASE_URL") or None
             out[section] = {"provider": "openai", **defaults, "base_url": base_url, **conf[section]}
+    if isinstance(out.get("chat"), dict):
+        chat = out["chat"]
+        chat["model"], chat["reasoning_effort"] = resolve_model(chat["model"], chat["reasoning_effort"])
     return out
 
 

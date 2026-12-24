@@ -18,6 +18,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   beside the new ones until you use a new collection or `sync`.
 - Chroma scores change, so set score thresholds again. nDCG can drop, so run eval baselines again.
 - Custom embedders need `embed_batch`.
+- The default chat model changes. With your own gateway (`base_url` or `OPENAI_BASE_URL`), name a model.
 
 ### Fixed
 - **Vector stores behave the same in every backend**, checked by one shared test suite.
@@ -74,6 +75,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed
+- **The default chat model is `gpt-6-luna`** with `reasoning_effort: none`. OpenAI shuts down the old
+  default, `gpt-4o-mini`, on 14 January 2027. If you use your own gateway and named no model, ragi now
+  asks it for `gpt-6-luna`. To keep the old model, set `model: gpt-4o-mini` under `chat:`, or pass
+  `--chat-model gpt-4o-mini` to `ragi eval --mode end_to_end`. Requests to a named model do not change.
 - **A document without usable text is reported**, and raises in `ragi.strict()`, which `ragi eval` uses:
   a scanned PDF, a file whose parser fails, or a PDF or DOCX without the `[parsers]` extra. It was
   skipped with an info message, or its raw PDF bytes were indexed. Empty files are still skipped
@@ -119,6 +124,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   locations, corpus and dataset hashes, versions and per-query scores (queries are stored as hashes).
 - `ragi eval --baseline FILE [--max-drop X]` exits 1 when a metric drops significantly against a
   record of the same dataset, corpus and settings.
+- `temperature` and `reasoning_effort` under `chat:`, and `--chat-temperature` / `--chat-reasoning-effort`
+  for `ragi eval --mode end_to_end`. `temperature: null` or `omit` leaves the field out of the request.
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal

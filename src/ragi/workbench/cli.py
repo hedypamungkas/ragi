@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import ragi
+from ragi.chat.openai import DEFAULT_MODEL
 from ragi.workbench.config import load_config
 
 
@@ -155,7 +156,13 @@ async def _run_end_to_end(retriever, dataset, args, metric_names):
     key = os.environ.get("OPENAI_API_KEY", "")
     if not key:
         raise SystemExit("ERROR: --mode end_to_end requires OPENAI_API_KEY")
-    chat = OpenAIChatClient(api_key=key, model=args.chat_model, base_url=os.environ.get("OPENAI_BASE_URL") or None)
+    chat = OpenAIChatClient(
+        api_key=key,
+        model=args.chat_model,
+        base_url=os.environ.get("OPENAI_BASE_URL") or None,
+        temperature=args.chat_temperature,
+        reasoning_effort=args.chat_reasoning_effort,
+    )
     scorers = [FaithfulnessScorer(chat), AnswerCorrectnessScorer(chat), AbstentionScorer()]
     runner = EndToEndEvalRunner(chat, scorers, metrics=tuple(metric_names), k=args.k)
     return await runner.run(retriever, dataset, n=args.n)
@@ -243,6 +250,15 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _temperature(text: str) -> float | None:
+    if text == "omit":
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number or 'omit'") from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="ragi", description="ragi closed-loop CLI")
     ap.add_argument("--version", action="version", version=f"ragi {ragi.__version__}")
@@ -266,7 +282,19 @@ def build_parser() -> argparse.ArgumentParser:
         default="retrieval",
         help="retrieval-only (Mode A, no key) or end-to-end (Mode B, needs OPENAI_API_KEY)",
     )
-    p_eval.add_argument("--chat-model", default="gpt-4o-mini", help="chat/judge model for --mode end_to_end")
+    p_eval.add_argument(
+        "--chat-model", default=None, help=f"chat/judge model for --mode end_to_end (default: {DEFAULT_MODEL})"
+    )
+    p_eval.add_argument(
+        "--chat-temperature",
+        type=_temperature,
+        default=0.0,
+        metavar="T",
+        help="temperature for --mode end_to_end, or 'omit' for models that reject it (default: 0)",
+    )
+    p_eval.add_argument(
+        "--chat-reasoning-effort", default=None, metavar="EFFORT", help="reasoning_effort for --mode end_to_end"
+    )
     p_eval.add_argument("--show-cases", type=int, default=3, help="print first N per-case rows")
     p_eval.add_argument("--strict", action="store_true", help="exit 1 if rubric FAILs (CI gate)")
     p_eval.add_argument("--output", metavar="FILE", help="write a JSON run record")
