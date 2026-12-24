@@ -242,6 +242,26 @@ def _resolve_kwargs(entry: ComponentEntry, conf: dict[str, Any]) -> dict[str, An
     return kwargs
 
 
+def _report_no_text(entry: Any, name: str, data: bytes, source_format: str | None) -> None:
+    """Say why a document adds nothing to the corpus, unless the parser already did."""
+    from pathlib import Path
+
+    from ragi.ingest.parsers import _EXT_TO_FORMAT
+
+    if source_format in ("missing-parser", "binary-parse-error"):
+        return
+    options = entry if isinstance(entry, dict) else {"path": entry}
+    if (
+        source_format == "binary"
+        and Path(name).suffix.lower() not in _EXT_TO_FORMAT
+        and (options.get("source") or "file").lower() in ("file", "local", "s3")
+        and not Path(options.get("path") or "").is_file()
+    ):  # found while scanning a folder, such as an image next to the documents; not asked for by name
+        _logger.warning("RAG: skipping %s: not a document type ragi can read", name)
+        return
+    fallback(_logger, "RAG: no text found in %s (source_format=%s), e.g. a scanned PDF", name, source_format)
+
+
 def _load_documents(
     conf: dict[str, Any], embedder: EmbeddingClient | None = None, texts: list[str] | None = None
 ) -> tuple[BaseChunker, list[Chunk]]:
@@ -354,11 +374,12 @@ def _load_documents(
                 continue
             if (origin, data) in loaded:
                 continue  # the same document listed twice
+            if not data.strip():
+                _logger.info("RAG: skipping empty file %s", name)
+                continue
             text, meta = dispatch_parser(name, data, format_hint=fmt_hint)
             if not text or not text.strip():
-                _logger.info(
-                    "RAG: skipping %s (parsed to empty text; source_format=%s)", name, meta.get("source_format")
-                )
+                _report_no_text(entry, name, data, meta.get("source_format"))
                 continue
             loaded[origin, data] = (name, text, meta)
             if texts is not None:

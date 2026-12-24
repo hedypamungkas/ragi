@@ -62,6 +62,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed
+- **A document without usable text is reported**, and raises in `ragi.strict()`, which `ragi eval` uses:
+  a scanned PDF, a file whose parser fails, or a PDF or DOCX without the `[parsers]` extra. It was
+  skipped with an info message, or its raw PDF bytes were indexed. Empty files are still skipped
+  quietly, and images or other unsupported files found while scanning a folder only cause a warning.
 - Inside `ragi.strict()`, which `ragi eval` and `ragi compare` use, a document that cannot be downloaded
   or read, or is too large, raises `FallbackError` instead of leaving an incomplete corpus.
 - **Behaviour change:** every retriever has the same `retrieve()` signature (#16). `top_k` defaults to

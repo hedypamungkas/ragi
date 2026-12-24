@@ -3,8 +3,8 @@
 Lifted from ``koboi/rag/parsers.py`` and decoupled: zero ``koboi.*`` imports. Built-ins
 ``text`` and ``html`` self-register at module import (always available, stdlib-only).
 ``pdf`` / ``pdf_table`` / ``docx`` register conditionally -- only when their backing
-library imports successfully (the ``[parsers]`` extra). A format whose parser isn't
-registered falls back to ``TextParser`` inside ``dispatch_parser``.
+library imports successfully (the ``[parsers]`` extra). ``dispatch_parser`` reports a
+format whose parser isn't registered.
 
 Notes:
 - ``pymupdf`` is intentionally excluded (AGPL-3.0 clashes with the Apache-2.0 core).
@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from html.parser import HTMLParser
 from pathlib import Path
 
+from ragi.fallback import fallback
 from ragi.registry import parser_registry, register_parser
 
 _logger = logging.getLogger(__name__)
@@ -127,8 +128,7 @@ class HtmlParser(BaseParser):
 #
 # Each parser whose backing library lives behind the ``[parsers]`` extra is guarded by
 # a try/except import. The class is always defined (so type references resolve), but it
-# only enters ``parser_registry`` when its dep imported successfully. ``dispatch_parser``
-# falls back to ``TextParser`` when a format isn't registered.
+# only enters ``parser_registry`` when its dep imported successfully.
 
 _PYPDF_AVAILABLE = False
 try:  # pragma: no cover - dep guard
@@ -247,18 +247,24 @@ def dispatch_parser(name: str, data: bytes, format_hint: str | None = None) -> t
     """Pick a parser by format and extract text.
 
     ``format_hint`` overrides extension/magic detection (e.g. ``"pdf_table"`` for a PDF
-    whose tables matter). Falls back to an encoding-safe text decode if the format is
-    unknown, the parser isn't registered (optional dep missing), or it raises.
+    whose tables matter). If the parser isn't registered (optional dep missing) or raises, that is
+    reported with :func:`ragi.fallback`, and the data is decoded as text unless it is a PDF or binary.
     """
     fmt = format_hint or detect_format(name, data)
-    entry = parser_registry.get(fmt) or parser_registry.get("text")
+    entry = parser_registry.get(fmt)
+    readable = not (_looks_binary(data) or data[:5] == b"%PDF-")
+    if entry is None and fmt != "text":
+        fallback(_logger, "No parser for format %r of '%s' (pdf and docx need 'ragi-toolkit[parsers]')", fmt, name)
+        if not readable:
+            return "", {"source_format": "missing-parser"}
+        entry = parser_registry.get("text")
     if entry is None:  # text not registered yet (import order) -> decode directly
         return data.decode("utf-8", errors="replace"), {}
     try:
         return entry.cls().extract(name, data)
     except Exception as exc:  # corrupt / unsupported variant  # noqa: BLE001
-        _logger.warning("Parser '%s' failed on '%s' (%s); skipping", fmt, name, exc)
-        if _looks_binary(data):
+        fallback(_logger, "Parser '%s' failed on '%s' (%s)", fmt, name, exc)
+        if not readable:
             return "", {"source_format": "binary-parse-error"}
         return data.decode("utf-8", errors="replace"), {}
 
@@ -266,7 +272,7 @@ def dispatch_parser(name: str, data: bytes, format_hint: str | None = None) -> t
 # --- conditional registration of optional parsers ---------------------------
 # text/html are always registered (decorators above). pdf/docx/pdf_table only when
 # their backing library imported successfully -- otherwise the format is unknown to the
-# registry and ``dispatch_parser`` transparently falls back to TextParser.
+# registry and ``dispatch_parser`` reports the missing parser.
 
 if _PYPDF_AVAILABLE:
     register_parser("pdf", description="PDF text extraction via pypdf (optional, [parsers] extra)")(PdfParser)
