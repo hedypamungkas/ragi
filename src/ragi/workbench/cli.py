@@ -15,16 +15,19 @@ import argparse
 import asyncio
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import ragi
 from ragi.workbench.config import load_config
 
 
-def _prepare_corpus(config: dict, dataset) -> tuple[dict, str | None]:
-    """Return (config_with_documents, synthetic_tmp_dir|None).
+@contextmanager
+def _corpus_config(config: dict, dataset) -> Iterator[dict]:
+    """Yield ``config`` with ``documents`` pointing at the corpus to search.
 
-    For the synthetic dataset, materialize the inline corpus to a temp dir so the standard
+    The synthetic corpus is written to a temp dir (removed on exit) so the standard
     ``build_pipeline`` path indexes it uniformly (doc_id == gold_doc). For real datasets the
     corpus is ``--corpus``, else the dataset's own ``corpus_dir``, else the config's
     ``documents``: qrels are only meaningful against the corpus they were written for.
@@ -32,21 +35,21 @@ def _prepare_corpus(config: dict, dataset) -> tuple[dict, str | None]:
     if dataset.name == "synthetic":
         from ragi.eval.datasets import SYNTHETIC_CORPUS
 
-        tmp = tempfile.mkdtemp(prefix="ragi_synth_")
-        for doc_id, content in SYNTHETIC_CORPUS:
-            (Path(tmp) / f"{doc_id}.txt").write_text(content + "\n", encoding="utf-8")
-        cfg = dict(config)
-        cfg["documents"] = [{"path": tmp}]
-        return cfg, tmp
+        with tempfile.TemporaryDirectory(prefix="ragi_synth_") as tmp:
+            for doc_id, content in SYNTHETIC_CORPUS:
+                (Path(tmp) / f"{doc_id}.txt").write_text(content + "\n", encoding="utf-8")
+            yield {**config, "documents": [{"path": tmp}]}
+        return
     if dataset.corpus_dir:
         if Path(dataset.corpus_dir).is_dir():
             print(f"corpus: {dataset.corpus_dir}", file=sys.stderr)
-            return {**config, "documents": [{"path": dataset.corpus_dir}]}, None
+            yield {**config, "documents": [{"path": dataset.corpus_dir}]}
+            return
         print(
             f"WARNING: dataset corpus_dir {dataset.corpus_dir!r} not found; using the config's documents",
             file=sys.stderr,
         )
-    return config, None
+    yield config
 
 
 def _resolve_dataset(args: argparse.Namespace):
@@ -63,8 +66,8 @@ def _resolve_dataset(args: argparse.Namespace):
 
 def _build_retriever(config: dict, dataset):
     ragi.register_builtins()
-    cfg, _ = _prepare_corpus(config, dataset)
-    retriever = ragi.build_pipeline(cfg)
+    with _corpus_config(config, dataset) as cfg:  # documents are read during the build
+        retriever = ragi.build_pipeline(cfg)
     if retriever is None:
         raise SystemExit(
             "ERROR: pipeline produced no retriever (disabled, or no documents loaded at the "
@@ -105,8 +108,12 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
+    from ragi.eval.record import compare_to_baseline, format_baseline, load_record, make_record, write_record
     from ragi.eval.runner import StandaloneEvalRunner, format_report
 
+    if args.max_drop is not None and not args.baseline:
+        raise SystemExit("ERROR: --max-drop needs --baseline")
+    baseline = load_record(args.baseline) if args.baseline else None  # fail before a paid run
     config = load_config(args.config)
     dataset = _resolve_dataset(args)
     retriever = _build_retriever(config, dataset)
@@ -119,9 +126,16 @@ def cmd_eval(args: argparse.Namespace) -> int:
         runner = StandaloneEvalRunner(metrics=tuple(metric_names), k=args.k)
         report = asyncio.run(runner.run(retriever, dataset, n=args.n))
     print(format_report(report, show_cases=args.show_cases))
-    if args.strict:
-        return 0 if report.rubric.overall_pass else 1
-    return 0
+    record = make_record(report)
+    if args.output:
+        write_record(record, args.output)
+        print(f"run record: {args.output}")
+    failed = args.strict and not report.rubric.overall_pass
+    if baseline is not None:
+        deltas = compare_to_baseline(record, baseline, max_drop=args.max_drop)
+        print(format_baseline(deltas))
+        failed = failed or any(d.regressed for d in deltas)
+    return 1 if failed else 0
 
 
 async def _run_end_to_end(retriever, dataset, args, metric_names):
@@ -209,6 +223,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--chat-model", default="gpt-4o-mini", help="chat/judge model for --mode end_to_end")
     p_eval.add_argument("--show-cases", type=int, default=3, help="print first N per-case rows")
     p_eval.add_argument("--strict", action="store_true", help="exit 1 if rubric FAILs (CI gate)")
+    p_eval.add_argument("--output", metavar="FILE", help="write a JSON run record")
+    p_eval.add_argument("--baseline", metavar="FILE", help="exit 1 if a metric regressed against this run record")
+    p_eval.add_argument(
+        "--max-drop", type=float, metavar="X", help="with --baseline: also fail when a mean drops by more than X"
+    )
     p_eval.set_defaults(func=cmd_eval)
 
     p_cmp = sub.add_parser("compare", help="A/B compare two stacks (paired bootstrap CI)")

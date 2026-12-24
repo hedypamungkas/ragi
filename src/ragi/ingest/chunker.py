@@ -230,8 +230,9 @@ class SemanticChunker(BaseChunker):
     similarity stays above ``threshold`` and the buffer stays under ``max_chunk_size``.
     A merged group whose own length exceeds the cap is hard-split via
     :class:`FixedSizeChunker` (mirrors :class:`ParagraphChunker`). If the embedder
-    returns ``None`` for every sentence (fail-soft unavailability), the chunker
-    degrades to :class:`SentenceChunker` so semantic mode never silently drops content.
+    returns no vectors, or not one per sentence, the chunker degrades to
+    :class:`SentenceChunker`; a sentence without a vector is never merged. Both go through
+    :func:`ragi.fallback.fallback`, so they raise inside ``ragi.strict()``.
     """
 
     def __init__(self, embedder=None, threshold: float = 0.76, max_chunk_size: int = 800):
@@ -253,24 +254,33 @@ class SemanticChunker(BaseChunker):
         if not sentences:
             return []
         vecs = await self.embedder.embed_batch(sentences)
-        if all(v is None for v in vecs):
-            # Embedder unavailable -> degrade to size-based sentence chunking. Fail-soft but
-            # OBSERVABLE (warns), matching the retriever/reranker/rewriter seams that stamp a
-            # marker: a silent degradation here would corrupt evals comparing chunkers.
+        missing = sum(1 for v in vecs if v is None)
+        if len(vecs) != len(sentences) or missing == len(sentences):
+            # Unavailable, or vectors that cannot be matched to sentences.
             fallback(
                 _logger,
-                "SemanticChunker: embedder returned all-None vectors for %r; degrading to sentence chunking.",
-                getattr(document, "id", "<unknown>"),
+                "SemanticChunker: embedder returned %d usable vectors for %d sentences of %r; "
+                "degrading to sentence chunking.",
+                len(vecs) - missing,
+                len(sentences),
+                document.id,
             )
             return self._sentence_chunker.chunk(document)
+        if missing:
+            fallback(
+                _logger,
+                "SemanticChunker: %d of %d sentences of %r could not be embedded; splitting around them.",
+                missing,
+                len(sentences),
+                document.id,
+            )
 
         groups: list[str] = []
         buffer: list[str] = []
         buffer_len = 0
         prev_vec: list[float] | None = None
 
-        # embed_batch returns one vector per sentence; strict=False tolerates a mis-sized batch.
-        for sentence, vec in zip(sentences, vecs, strict=False):
+        for sentence, vec in zip(sentences, vecs, strict=True):
             merge = (
                 vec is not None
                 and bool(buffer)

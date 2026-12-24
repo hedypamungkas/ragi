@@ -100,6 +100,18 @@ results = asyncio.run(retriever.retrieve("how do refunds work", top_k=5))
 print(results[0].chunk.content)
 ```
 
+### Catch regressions in CI
+
+```bash
+ragi eval bm25.yaml --dataset byo --qrels golden.json --output baseline.json     # commit this file
+ragi eval bm25.yaml --dataset byo --qrels golden.json --baseline baseline.json   # exit 1 on a regression
+```
+
+A metric regresses when the whole 95% confidence interval of its paired change is below zero. Small
+sets rarely reach that, so add `--max-drop 0.05` to also fail on any larger drop in the mean. The
+record holds the resolved config without secrets, corpus and dataset hashes, versions, and scores per
+hashed query. If the dataset, corpus or settings change, record a new baseline.
+
 ### Embeddings and strict evals
 
 Semantic, hybrid and vectorstore stacks need an `embedder:` section. `query_rewrite` and `hyde` need
@@ -113,6 +125,9 @@ embedder:
   # base_url: https://gateway.example/v1
   # api_key_env: MY_GATEWAY_KEY  # variable that holds the key; default OPENAI_API_KEY
 ```
+
+**Only run config files you trust.** `custom_modules:` imports Python code, and `base_url` with
+`api_key_env` decides which environment variable is sent as the key, and to which server.
 
 `ragi eval`, `compare` and `ingest` fail if part of the stack cannot run: a missing key, an
 unreachable provider, or a misspelt name or option. Otherwise you would get a score for a different

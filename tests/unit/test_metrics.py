@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from ragi.eval.metrics import (
@@ -31,6 +33,25 @@ class TestMetrics:
         higher = ndcg_at_k(["gold here", "other"], ["gold"])
         lower = ndcg_at_k(["other", "gold here"], ["gold"])
         assert higher > lower
+
+    def test_ndcg_penalizes_gold_that_was_not_retrieved(self):
+        assert ndcg_at_k(["alpha", "x"], ["alpha", "beta"]) == pytest.approx(1 / (1 + 1 / math.log2(3)))
+        assert ndcg_at_k(["alpha", "beta"], ["alpha", "beta"]) == 1.0
+
+    def test_ndcg_duplicate_passage_neither_helps_nor_hurts(self):
+        assert ndcg_at_k(["gold", "x", "gold copy"], ["gold"]) == 1.0
+        assert ndcg_at_k(["alpha", "alpha copy"], ["alpha", "beta"]) == ndcg_at_k(["alpha", "x"], ["alpha", "beta"])
+
+    def test_ndcg_one_chunk_with_every_needle(self):
+        assert ndcg_at_k(["alpha beta"], ["alpha", "beta"]) == 1.0
+        assert 0.0 < ndcg_at_k(["x", "alpha beta"], ["alpha", "beta"]) < 1.0
+
+    def test_ndcg_ideal_is_capped_at_k(self):
+        assert ndcg_at_k(["alpha", "beta"], ["alpha", "beta", "gamma"], k=2) == 1.0
+
+    def test_repeated_needles_count_once(self):
+        assert recall_at_k(["Alpha"], ["alpha", "ALPHA"]) == 1.0
+        assert ndcg_at_k(["Alpha"], ["alpha", "ALPHA"]) == 1.0
 
     def test_compute_ranking_dispatch_clamped(self):
         # value clamped to [0,1]

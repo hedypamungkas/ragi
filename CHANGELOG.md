@@ -24,13 +24,26 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **The CLI can run embedding and rewrite stacks.** It never built an embedder or chat client, so
   `semantic` was scored as keyword, `vectorstore` as 0, and `query_rewrite`/`hyde` as rule-based.
 - `chunker: semantic` works from config (it crashed), including `semantic_threshold`.
+- The semantic chunker no longer drops text when the embedder returns fewer vectors than sentences.
+  Missing vectors are now reported, and raise in `ragi.strict()`.
 - `custom_modules:` in a config is loaded, as documented.
+- **nDCG counts every gold needle.** The ideal ranking used only the relevant chunks that were
+  retrieved, so finding 1 of 2 gold items could score `1.0`. Multi-needle scores will drop; a
+  duplicate passage no longer lowers a perfect single-needle score. Repeated needles count once.
+- `[Source: ...]` citations resolve in Mode B; `citation_precision` scored them as wrong (#13).
+- A one-query `ragi compare` reports a CI of [-1, 1] instead of [0, 1], which could exclude the
+  measured difference; synthetic runs no longer leave temp directories behind (#17).
+- `config_hash` covers the config, corpus and golden queries; two different BM25 setups used to share
+  one hash. **All hashes change.**
 - HTTP clients can be reused across `asyncio.run()` calls.
 
 ### Changed
 - **`ragi eval`, `compare` and `ingest` exit 1 instead of measuring a fallback**: missing API key,
   provider failure, unknown component or config key, missing document path. `--allow-fallback`
   restores the old behaviour. `ragi serve` and `build_pipeline()` stay fail-soft.
+- **`ragi serve` and `build_pipeline()` also act on `embedder:`, `chat:` and `custom_modules:` now.**
+  An existing config with these sections can start making paid API calls and importing code. Only use
+  config files you trust.
 - Semantic/hybrid retrieval calls `embed_batch` on the embedder, which the `EmbeddingClient`
   protocol already required. Custom embedders with only `embed` must add it, and need a
   `cache_key` string to share vectors between instances or persist them to disk.
@@ -38,6 +51,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 - `OpenAIEmbeddingClient(dimensions=...)`.
 - `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
+- `ragi eval --output FILE` writes a JSON run record: resolved config without secrets, corpus and
+  dataset hashes, versions and per-query scores (queries are stored as hashes).
+- `ragi eval --baseline FILE [--max-drop X]` exits 1 when a metric drops significantly against a
+  record of the same dataset, corpus and settings.
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
 ### Internal

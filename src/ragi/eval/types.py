@@ -116,7 +116,11 @@ class EvalReport:
     per_case: list[CaseResult]
     aggregate: dict[str, MetricSummary]  # metric_name -> mean + bootstrap CI
     rubric: RubricDecision
-    config_hash: str  # reproducibility fingerprint of the measured stack
+    config_hash: str  # fingerprint of everything measured: config, corpus, dataset, settings
+    config: dict | None = None  # resolved pipeline config without secrets (None: not built from config)
+    corpus_hash: str | None = None
+    dataset_hash: str = ""  # over the evaluated qrels
+    settings: dict = field(default_factory=dict)  # mode, metrics, k, seed, judge model
 
 
 @dataclass

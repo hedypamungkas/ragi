@@ -17,14 +17,14 @@ import math
 
 
 def _needles(gold: str | list[str]) -> list[str]:
-    if isinstance(gold, str):
-        return [gold] if gold else []
-    return [g for g in gold if g]
+    """Distinct non-empty needles, lowercased (matching is case-insensitive)."""
+    items = [gold] if isinstance(gold, str) else gold
+    return list(dict.fromkeys(g.lower() for g in items if g))
 
 
 def _relevant(content: str, needles: list[str]) -> bool:
     c = content.lower()
-    return any(n.lower() in c for n in needles)
+    return any(n in c for n in needles)
 
 
 def recall_at_k(retrieved: list[str], gold: str | list[str], k: int = 10) -> float:
@@ -33,7 +33,7 @@ def recall_at_k(retrieved: list[str], gold: str | list[str], k: int = 10) -> flo
     if not needles:
         return 1.0
     top = retrieved[:k]
-    covered = {n for n in needles if any(n.lower() in c.lower() for c in top)}
+    covered = {n for n in needles if any(n in c.lower() for c in top)}
     return len(covered) / len(needles)
 
 
@@ -69,16 +69,21 @@ def mrr(retrieved: list[str], gold: str | list[str], k: int = 10) -> float:
 
 
 def ndcg_at_k(retrieved: list[str], gold: str | list[str], k: int = 10) -> float:
-    """Normalized Discounted Cumulative Gain@k with binary relevance."""
+    """Normalized Discounted Cumulative Gain@k; every gold needle is one relevant item.
+
+    A needle earns its gain at the first chunk that contains it, so a duplicate passage earns
+    nothing extra. The ideal ranking covers ALL gold needles, so one that was not retrieved lowers
+    the score. When one chunk contains several needles the sum can exceed that ideal; it is capped
+    at 1.0.
+    """
     needles = _needles(gold)
     if not needles:
         return 0.0
-    top = retrieved[:k]
-    gains = [1.0 if _relevant(c, needles) else 0.0 for c in top]
-    dcg = sum(g / math.log2(i + 2) for i, g in enumerate(gains))
-    ideal_n = min(k, sum(1 for c in retrieved if _relevant(c, needles)))
-    idcg = sum(1.0 / math.log2(i + 2) for i in range(ideal_n))
-    return dcg / idcg if idcg > 0 else 0.0
+    top = [c.lower() for c in retrieved[:k]]
+    first_ranks = [next((i for i, c in enumerate(top) if n in c), None) for n in needles]
+    dcg = sum(1.0 / math.log2(i + 2) for i in first_ranks if i is not None)
+    idcg = sum(1.0 / math.log2(i + 2) for i in range(min(k, len(needles))))
+    return min(1.0, dcg / idcg) if idcg > 0 else 0.0
 
 
 _METRICS = {

@@ -19,6 +19,10 @@ class TestBootstrapCI:
         assert r.lower == 0.0
         assert r.upper == 1.0
 
+    def test_n1_uses_the_range_of_the_score(self):
+        r = bootstrap_ci([-1.0], bounds=(-1.0, 1.0))
+        assert (r.lower, r.upper, r.half_width) == (-1.0, 1.0, 1.0)
+
     def test_bounds_ordering(self):
         r = bootstrap_ci([0.5, 0.6, 0.7, 0.8, 0.4, 0.55, 0.65, 0.75] * 2, seed=1)
         assert r.lower <= r.mean <= r.upper

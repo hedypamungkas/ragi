@@ -33,7 +33,7 @@ def _documented_commands() -> list[str]:
 
 def test_quickstart_runs(tmp_path):
     env = {**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"}
-    (shell,) = _blocks(QUICKSTART, "bash")
+    shell = "\n".join(_blocks(QUICKSTART, "bash"))  # includes the --output / --baseline example
     run = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", shell], cwd=tmp_path, env=env, capture_output=True, text=True
     )
@@ -41,6 +41,7 @@ def test_quickstart_runs(tmp_path):
     assert "dataset=my-docs  n=2" in run.stdout
     assert re.search(r"retrieval_recall\s+1\.000", run.stdout.split("dataset=my-docs")[1])
     assert "A/B comparison  metric=recall@10  n=2" in run.stdout
+    assert "Baseline comparison" in run.stdout and "REGRESSED" not in run.stdout
 
     (snippet,) = _blocks(QUICKSTART, "python")
     run = subprocess.run([sys.executable, "-c", snippet], cwd=tmp_path, env=env, capture_output=True, text=True)
