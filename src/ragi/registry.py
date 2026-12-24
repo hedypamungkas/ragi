@@ -261,12 +261,14 @@ def _load_documents(
     import glob as _glob
     from pathlib import Path as PathlibPath
 
+    from ragi.ingest.doc_ids import assign_doc_ids, glob_root
     from ragi.ingest.parsers import dispatch_parser
     from ragi.ingest.sources import (
         DocumentCache,
         fetch_firecrawl_entry,
         fetch_http_entry,
         fetch_s3_entry,
+        s3_folder,
     )
     from ragi.types import Document
 
@@ -274,29 +276,40 @@ def _load_documents(
     doc_cache_path = conf.get("document_cache_path")
     doc_cache = DocumentCache(doc_cache_path) if doc_cache_path else None
 
-    def _resolve_files(path: str) -> list[PathlibPath]:
+    seen_files: set[PathlibPath] = set()
+
+    def _new_files(path: str) -> list[tuple[str, PathlibPath]]:
+        """Files of ``path`` that no earlier entry listed."""
+        files = [(name, fp) for name, fp in _resolve_files(path) if fp.resolve() not in seen_files]
+        seen_files.update(fp.resolve() for _, fp in files)
+        return files
+
+    def _resolve_files(path: str) -> list[tuple[str, PathlibPath]]:
+        """``(name relative to the configured folder, file)`` pairs."""
         if any(ch in path for ch in "*?["):
             matches = sorted(PathlibPath(p) for p in _glob.glob(path, recursive=True) if PathlibPath(p).is_file())
             if not matches:
                 fallback(_logger, "RAG glob pattern %r matched no files", path)
-            return matches
+            root = glob_root(path)
+            return [(f.relative_to(root).as_posix(), f) for f in matches]
         p = PathlibPath(path)
         if p.is_dir():
             matches = sorted(f for f in p.rglob("*") if f.is_file())
             if not matches:
-                _logger.warning("RAG directory %r contains no files", path)
-            return matches
+                fallback(_logger, "RAG directory %r contains no files", path)
+            return [(f.relative_to(p).as_posix(), f) for f in matches]
         if not p.is_file():
             fallback(_logger, "RAG document path does not exist: %s", path)
-        return [p] if p.is_file() else []
+        return [(p.name, p)] if p.is_file() else []
 
     def _resolve_entry(entry: Any):
+        """Yield ``(name, origin, bytes)``: the name becomes the document ID, the origin tells equal names apart."""
         if isinstance(entry, str):
-            for fp in _resolve_files(entry):
+            for name, fp in _new_files(entry):
                 try:
-                    yield fp.name, fp.read_bytes()
+                    yield name, f"file {fp.as_posix()}", fp.read_bytes()
                 except OSError as exc:
-                    _logger.warning("RAG: skipping unreadable file %s: %s", fp, exc)
+                    fallback(_logger, "RAG: skipping unreadable file %s: %s", fp, exc)
             return
         if not isinstance(entry, dict):
             return
@@ -304,51 +317,64 @@ def _load_documents(
         if source in ("file", "local"):
             path = entry.get("path", "")
             if path:
-                for fp in _resolve_files(path):
+                for name, fp in _new_files(path):
                     try:
-                        yield fp.name, fp.read_bytes()
+                        yield name, f"file {fp.as_posix()}", fp.read_bytes()
                     except OSError as exc:
-                        _logger.warning("RAG: skipping unreadable file %s: %s", fp, exc)
+                        fallback(_logger, "RAG: skipping unreadable file %s: %s", fp, exc)
             return
         # Route on the EXPLICIT source so a realistic firecrawl/s3 entry (which carries
         # a ``url``) reaches its own fetcher instead of the generic HTTP one. (Previously
         # the predicate was ``source == "http" or "url" in entry``, which misrouted any
         # url-bearing firecrawl/s3 entry to the HTTP fetcher before its branch ran.)
         if source in ("http", "https"):
-            yield from fetch_http_entry(entry, doc_cache, max_bytes=max_bytes)
+            for name, data in fetch_http_entry(entry, doc_cache, max_bytes=max_bytes):
+                yield name, f"http {entry.get('url')}", data
             return
         if source == "s3":
-            yield from fetch_s3_entry(entry, doc_cache, max_bytes=max_bytes)
+            place = f"s3 {entry.get('endpoint_url')} {entry.get('bucket')} {s3_folder(entry)}"
+            for name, data in fetch_s3_entry(entry, doc_cache, max_bytes=max_bytes):
+                yield name, place + name, data
             return
         if source == "firecrawl":
-            yield from fetch_firecrawl_entry(entry, doc_cache)
+            for name, data in fetch_firecrawl_entry(entry, doc_cache):
+                yield name, f"firecrawl {entry.get('url')} {name}", data
             return
         fallback(_logger, "Unknown/unsupported document source %r; skipping", source)
 
     max_mb = int(conf.get("max_document_size_mb", 10))
     max_bytes = max_mb * 1024 * 1024
-    all_chunks: list[Chunk] = []
+    loaded: dict[tuple[str, bytes], tuple[str, str, dict]] = {}  # one per origin and content
     for entry in conf.get("documents", []):
         fmt_hint = entry.get("format") if isinstance(entry, dict) else None
-        for name, data in _resolve_entry(entry):
+        for name, origin, data in _resolve_entry(entry):
             if len(data) > max_bytes:
-                _logger.warning("Skipping %s: %d bytes exceeds max_document_size_mb=%d", name, len(data), max_mb)
+                fallback(_logger, "Skipping %s: %d bytes exceeds max_document_size_mb=%d", name, len(data), max_mb)
                 continue
+            if (origin, data) in loaded:
+                continue  # the same document listed twice
             text, meta = dispatch_parser(name, data, format_hint=fmt_hint)
             if not text or not text.strip():
                 _logger.info(
                     "RAG: skipping %s (parsed to empty text; source_format=%s)", name, meta.get("source_format")
                 )
                 continue
+            loaded[origin, data] = (name, text, meta)
             if texts is not None:
                 texts.append(text)
-            stem = PathlibPath(name).stem or name
-            doc = Document(id=stem, title=stem, content=text, metadata={"source": stem, **meta})
-            for chunk in chunker.chunk(doc):
-                chunk.metadata["source"] = stem
-                if meta.get("source_format"):
-                    chunk.metadata["source_format"] = meta["source_format"]
-                all_chunks.append(chunk)
+
+    all_chunks: list[Chunk] = []
+    doc_ids = assign_doc_ids([(name, origin) for (origin, _), (name, _, _) in loaded.items()])
+    for doc_id, (name, text, meta) in zip(doc_ids, loaded.values(), strict=True):
+        stem = PathlibPath(name).stem or name
+        doc = Document(id=doc_id, title=stem, content=text, metadata={"source": stem, **meta})
+        for chunk in chunker.chunk(doc):
+            chunk.metadata["source"] = stem
+            if doc_id != stem:
+                chunk.metadata["source_path"] = doc_id
+            if meta.get("source_format"):
+                chunk.metadata["source_format"] = meta["source_format"]
+            all_chunks.append(chunk)
 
     return chunker, all_chunks
 

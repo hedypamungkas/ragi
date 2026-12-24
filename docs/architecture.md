@@ -30,7 +30,8 @@ Each stage is a swappable, registered component behind a Protocol.
 The lib has **zero `koboi.*` imports** — it's a clean extraction. Framework objects adapt
 *without inheritance* via `typing.Protocol`:
 
-- `Retriever.retrieve(query, *, top_k, metadata_filter)` — the composed retrieval stage.
+- `Retriever.retrieve(query, *, top_k=5, metadata_filter=None)` — the composed retrieval stage. ragi's own
+  retrievers also accept both arguments by position and raise `ValueError` when `top_k` is below 1.
 - `EmbeddingClient.embed/embed_batch` + `ChatClient.complete` — split from a monolithic LLM
   client so a **lexical-only (BM25) stack needs zero LLM clients** (Mode A runs API-key-free).
 - `VectorStore.add/search/count` — pluggable backends (memory/faiss/chroma/pgvector).

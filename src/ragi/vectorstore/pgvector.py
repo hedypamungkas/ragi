@@ -30,7 +30,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from ragi.errors import LLMInvalidRequestError
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -188,6 +188,7 @@ class PgvectorStore:
         top_k: int = 5,
         filter: dict | None = None,
     ) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         if self._dim is None:
             return []  # nothing indexed yet (table not created)
         if isinstance(query, str):

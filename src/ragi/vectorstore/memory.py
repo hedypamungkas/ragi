@@ -12,7 +12,7 @@ import math
 from typing import TYPE_CHECKING
 
 from ragi.ingest.filters import matches_filter
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -54,6 +54,7 @@ class InMemoryVectorStore:
         top_k: int = 5,
         filter: dict | None = None,
     ) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         if isinstance(query, str):
             if self._embedder is None:
                 return []

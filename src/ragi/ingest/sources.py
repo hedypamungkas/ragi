@@ -24,14 +24,17 @@ import logging
 import os
 import socket
 import time
+from collections import Counter
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 from urllib.request import getproxies, proxy_bypass
 
 import httpx  # hard dependency (pyproject)
 
-from ragi.errors import LLMInvalidRequestError
+from ragi.errors import FallbackError, LLMInvalidRequestError
+from ragi.fallback import fallback
+from ragi.ingest.doc_ids import short_hash
 
 _logger = logging.getLogger(__name__)
 
@@ -196,6 +199,12 @@ def name_from_url(url: str) -> str:
     return name or "document"
 
 
+def s3_folder(entry: dict) -> str:
+    """The folder part of an S3 entry's ``key`` prefix; object names are relative to it."""
+    prefix = entry.get("key") or ""
+    return prefix[: prefix.rfind("/") + 1]
+
+
 def source_key(spec: dict) -> str:
     """Stable cache key for a source spec (secrets excluded from the material)."""
     safe = {k: v for k, v in spec.items() if k not in _SECRET_KEYS}
@@ -325,7 +334,7 @@ def fetch_http_entry(
 
     ``max_bytes`` is required -- the loader computes it from ``max_document_size_mb``.
     Network / SSRF / status / oversize failures log a warning and yield nothing (the
-    pipeline keeps building with the other sources) -- they never raise out.
+    pipeline keeps building with the other sources), or raise inside :func:`ragi.strict`.
     """
     url = entry.get("url", "")
     if not url:
@@ -344,7 +353,7 @@ def fetch_http_entry(
             max_bytes=max_bytes,
         )
     except Exception as exc:  # network / SSRF / status / oversize -> skip, keep building  # noqa: BLE001
-        _logger.warning("HTTP fetch failed for %s: %s", url, exc)
+        fallback(_logger, "HTTP fetch failed for %s: %s", url, exc)
         return
     name = name_from_url(url)
     # Cache only AFTER fetch_http succeeded -- it raises ValueError on an oversized
@@ -385,7 +394,7 @@ def fetch_s3_entry(
     bucket = entry.get("bucket")
     prefix = entry.get("key", "")
     if not bucket:
-        _logger.warning("s3 document source missing 'bucket'; skipping")
+        fallback(_logger, "s3 document source missing 'bucket'; skipping")
         return
     endpoint = entry.get("endpoint_url") or ""
     region = entry.get("region", "auto")
@@ -406,7 +415,7 @@ def fetch_s3_entry(
                 if okey.endswith("/"):  # folder marker
                     continue
                 found = True
-                name = okey.rsplit("/", 1)[-1] or okey
+                name = okey.removeprefix(s3_folder(entry))
                 # Include endpoint_url + region in the key so two backends with the
                 # same bucket+key don't collide in a shared cache dir.
                 ckey = source_key(
@@ -414,13 +423,14 @@ def fetch_s3_entry(
                 )
                 cached = doc_cache.get(ckey) if doc_cache else None
                 if cached is not None:
-                    yield cached
+                    yield name, cached[1]  # older caches hold only the last part of the name
                     continue
                 # Size pre-check -- skip the download entirely when the object
                 # metadata already declares an oversized payload (no get_object call).
                 obj_size = obj.get("Size")
                 if obj_size is not None and obj_size > max_bytes:
-                    _logger.warning(
+                    fallback(
+                        _logger,
                         "s3: skipping object %r (bucket=%s): Size %s exceeds %s byte limit",
                         okey,
                         bucket,
@@ -434,14 +444,14 @@ def fetch_s3_entry(
                     body = client.get_object(Bucket=bucket, Key=okey)["Body"]
                     data = body.read(max_bytes + 1)  # bounded read
                 except Exception as exc:  # noqa: BLE001
-                    _logger.warning("s3: skipping object %r (bucket=%s): %s", okey, bucket, exc)
+                    fallback(_logger, "s3: skipping object %r (bucket=%s): %s", okey, bucket, exc)
                     skipped += 1
                     continue
                 # Reject when the bounded read still crossed the cap (the body is
                 # larger than max_bytes even without / despite the Size metadata).
                 if len(data) > max_bytes:
-                    _logger.warning(
-                        "s3: skipping object %r (bucket=%s): exceeds %s byte limit", okey, bucket, max_bytes
+                    fallback(
+                        _logger, "s3: skipping object %r (bucket=%s): exceeds %s byte limit", okey, bucket, max_bytes
                     )
                     skipped += 1
                     continue
@@ -452,11 +462,13 @@ def fetch_s3_entry(
                         _logger.warning("DocumentCache write failed for s3://%s/%s: %s", bucket, okey, exc)
                 yield name, data
         if not found:
-            _logger.warning("s3 bucket=%s prefix=%r returned no objects", bucket, prefix)
+            fallback(_logger, "s3 bucket=%s prefix=%r returned no objects", bucket, prefix)
         if skipped:
             _logger.warning("s3: %d object(s) skipped due to errors (bucket=%s)", skipped, bucket)
+    except FallbackError:
+        raise  # strict mode already reported this one
     except Exception as exc:  # credentials / endpoint / network -> skip, keep building  # noqa: BLE001
-        _logger.warning("s3 fetch failed (bucket=%s): %s", bucket, exc)
+        fallback(_logger, "s3 fetch failed (bucket=%s): %s", bucket, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -496,6 +508,11 @@ def _firecrawl_crawl(base_url: str, api_key: str, limit: int, endpoint: str | No
         raise RuntimeError("firecrawl crawl job timed out")
 
 
+def _page_url(page: dict) -> str:
+    meta = page.get("metadata")
+    return (meta.get("sourceURL") if isinstance(meta, dict) else "") or ""
+
+
 def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Iterator[tuple[str, bytes]]:
     """Yield ``(name, bytes)`` for pages of a Firecrawl site crawl, with per-page cache.
 
@@ -512,36 +529,38 @@ def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Itera
         return
     api_key = entry.get("api_key") or os.getenv("FIRECRAWL_API_KEY", "")
     if not api_key:
-        _logger.warning("firecrawl source %s missing api_key; skipping", url)
+        fallback(_logger, "firecrawl source %s missing api_key; skipping", url)
         return
     # Defense in depth: validate the seed URL client-side before handing it to the SaaS.
     # ValueError = private range; OSError = DNS failure (gaierror). Either -> skip the entry.
     try:
         _check_url_ssrf(url)
     except (ValueError, OSError) as exc:
-        _logger.warning("firecrawl source %s rejected by SSRF guard: %s", url, exc)
+        fallback(_logger, "firecrawl source %s rejected by SSRF guard: %s", url, exc)
         return
 
     limit = int(entry.get("limit", 50))
     try:
         pages = _firecrawl_crawl(url, api_key, limit, entry.get("endpoint_url"))
     except Exception as exc:  # noqa: BLE001 - network / API / poll -> skip, keep building
-        _logger.warning("firecrawl crawl failed for %s: %s", url, exc)
+        fallback(_logger, "firecrawl crawl failed for %s: %s", url, exc)
         return
 
     found = False
+    pages = [page for page in pages if isinstance(page, dict)]
+    names = Counter(name_from_url(_page_url(page) or url) for page in pages)
     for page in pages:
-        if not isinstance(page, dict):
-            continue
-        meta = page.get("metadata") or {}
-        page_url = (meta.get("sourceURL") if isinstance(meta, dict) else "") or url
-        name = name_from_url(page_url) or "page"
+        page_url = _page_url(page) or url
+        name = name_from_url(page_url)
+        if names[name] > 1:  # e.g. every page whose URL ends in "/"
+            path = PurePosixPath(name)
+            name = f"{path.stem}-{short_hash(page_url)}{path.suffix}"
         ckey = source_key({"source": "firecrawl", "url": page_url})
         if doc_cache:
             cached = doc_cache.get(ckey)
             if cached is not None:
                 found = True
-                yield cached
+                yield name, cached[1]
                 continue
         content = page.get("markdown", "") or page.get("html", "")
         if not content:
@@ -555,7 +574,7 @@ def fetch_firecrawl_entry(entry: dict, doc_cache: DocumentCache | None) -> Itera
                 _logger.warning("DocumentCache write failed for firecrawl %s: %s", page_url, exc)
         yield name, data
     if not found:
-        _logger.warning("firecrawl crawl of %s returned no usable pages", url)
+        fallback(_logger, "firecrawl crawl of %s returned no usable pages", url)
 
 
 # ---------------------------------------------------------------------------

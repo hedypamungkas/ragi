@@ -188,7 +188,8 @@ def _install_fake_st(monkeypatch, scores=None, exc=None):
 
 
 class TestLocalBGEBackend:
-    def test_missing_dep_raises(self):
+    def test_missing_dep_raises(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "sentence_transformers", None)  # the import fails even if it is installed
         with pytest.raises(LLMInvalidRequestError, match="rerank-local"):
             LocalBGERerankBackend()
 

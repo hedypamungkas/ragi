@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from ragi.errors import LLMInvalidRequestError
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -176,6 +176,7 @@ class ChromaVectorStore:
         top_k: int = 5,
         filter: dict | None = None,
     ) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         if isinstance(query, str):
             if self._embedder is None:
                 return []

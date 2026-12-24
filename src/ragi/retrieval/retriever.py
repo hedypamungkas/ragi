@@ -32,10 +32,11 @@ from typing import TYPE_CHECKING
 
 from ragi.embeddings.cache import _EMBEDDING_CACHE
 from ragi.fallback import fallback
+from ragi.ingest.doc_ids import check_unique_ids
 from ragi.ingest.filters import matches_filter
 from ragi.registry import register_retriever, retriever_registry
 from ragi.retrieval.stopwords import STOPWORDS_EN, STOPWORDS_ID, get_stopwords
-from ragi.types import Chunk, RetrievalResult
+from ragi.types import Chunk, RetrievalResult, check_top_k
 
 if TYPE_CHECKING:
     from ragi.protocols import EmbeddingClient
@@ -139,7 +140,7 @@ class BaseRetriever(ABC):
 
     @abstractmethod
     async def retrieve(
-        self, query: str, top_k: int = 3, metadata_filter: dict | None = None
+        self, query: str, top_k: int = 5, metadata_filter: dict | None = None
     ) -> list[RetrievalResult]: ...
 
 
@@ -167,6 +168,7 @@ class KeywordRetriever(BaseRetriever):
         stopwords: bool | set[str] | frozenset[str] | str | None = None,
         stemmer: str | bool | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         # Optional lexical-bridge map applied to the QUERY only.
         self._synonyms: dict[str, list[str]] = {k.lower(): v for k, v in (synonyms or {}).items()}
@@ -221,7 +223,8 @@ class KeywordRetriever(BaseRetriever):
             return 0.0
         return dot / (norm_q * norm_c)
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         query_terms = self._tokenize(query)
         if not query_terms:
             return []
@@ -270,6 +273,7 @@ class BM25Retriever(BaseRetriever):
         stopwords: bool | set[str] | frozenset[str] | str | None = None,
         stemmer: str | bool | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._k1 = k1
         self._b = b
@@ -298,7 +302,8 @@ class BM25Retriever(BaseRetriever):
             tokens = [self._stemmer(t) for t in tokens]
         return tokens
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         query_terms = self._tokenize(query)
         if self._synonyms:
             query_terms = query_terms + [a for t in query_terms for a in self._synonyms.get(t, [])]
@@ -362,6 +367,7 @@ class SemanticRetriever(BaseRetriever):
         embedder: EmbeddingClient | None = None,
         synonyms: dict[str, list[str]] | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._embedder = embedder
         # Query-side synonym bridge, propagated to every keyword fallback so that
@@ -443,12 +449,13 @@ class SemanticRetriever(BaseRetriever):
     async def _fallback_retrieve(self, query: str, top_k: int, metadata_filter: dict | None) -> list[RetrievalResult]:
         if self._fallback is None:
             self._fallback = KeywordRetriever(self._chunks, synonyms=self._synonyms)
-        results = await self._fallback.retrieve(query, top_k, metadata_filter=metadata_filter)
+        results = await self._fallback.retrieve(query, top_k=top_k, metadata_filter=metadata_filter)
         for r in results:
             r.retrieval_method = "semantic (fallback to keyword)"
         return results
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         await self._ensure_index_built()
 
         if not self._embedding_available:
@@ -512,6 +519,7 @@ class HybridRetriever(BaseRetriever):
         keyword_weight: float = 1.0,
         synonyms: dict[str, list[str]] | None = None,
     ):
+        check_unique_ids(chunks)
         self._chunks = chunks
         self._rrf_k = rrf_k
         self._semantic_weight = semantic_weight
@@ -522,7 +530,8 @@ class HybridRetriever(BaseRetriever):
         self._keyword = KeywordRetriever(chunks, synonyms=synonyms)
         self._semantic = SemanticRetriever(chunks, embedder=embedder, synonyms=synonyms)
 
-    async def retrieve(self, query: str, top_k: int = 3, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+    async def retrieve(self, query: str, top_k: int = 5, metadata_filter: dict | None = None) -> list[RetrievalResult]:
+        top_k = check_top_k(top_k)
         # Get results from both retrievers (fetch more than top_k for fusion).
         fetch_k = max(top_k * 3, 10)
         kw_results = await self._keyword.retrieve(query, top_k=fetch_k, metadata_filter=metadata_filter)
