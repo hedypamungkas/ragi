@@ -21,6 +21,18 @@ shipped code; third-party dependencies are not (report upstream).
 
 Only the latest minor release line receives security fixes.
 
+## Accepted dependency advisories
+
+Some optional extras depend on packages with known advisories and no fixed release. CI accepts only
+the exact advisories below, and fails when one gets a fix, stops applying, or passes its review date
+(2027-03-22). The core install is not affected.
+
+| Extra | Package | Advisories | Why accepted for now |
+|---|---|---|---|
+| `parsers`, `adapters-llamaindex` | pillow | CVE-2026-137940 | ImageMath only; the PDF path does not use it |
+| `vectorstore-chroma` | chromadb | CVE-2026-45829, -45830, -45831, -45833 | Chroma server flaws; ragi starts no server. If you run one, restrict access to it |
+| `vectorstore-chroma` | orjson | CVE-2026-111182, -111186, -111189, -120506 | No fixed release; used only when connecting to a Chroma server over HTTP |
+
 ## Hardening notes (already in place)
 
 - **SSRF guard** on all remote document sources (`ingest/sources.py` `_check_url_ssrf`) —

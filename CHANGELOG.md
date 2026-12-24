@@ -40,6 +40,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `embedder:` and `chat:` config sections (OpenAI-compatible; the key comes from the environment).
 - `ragi.strict()` context manager and `ragi.FallbackError`.
 
+### Internal
+- CI audits the dependencies of every optional extra. Known advisories without a fixed release are
+  listed, with reasons and a review date, in `.github/SECURITY.md`.
+
 ## [1.1.0] - 2026-12-24
 
 ### Fixed
